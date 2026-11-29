@@ -180,6 +180,22 @@ function renderChapter() {
     s.points.forEach(function (p) { html += pointHTML(p, prog); });
     html += '</div>';
   });
+  // 本章解题方法总结
+  if (c.methods && c.methods.length) {
+    html += '<div class="card"><h2>本章解题方法总结</h2><p class="muted">每种方法都讲清什么时候用、按什么步骤做，并配一道例题；例题按经典题型自编，非课本原题。</p>';
+    c.methods.forEach(function (m) {
+      html += '<div class="point-card" id="method-' + m.id + '"><h3>' + esc(m.name) + '</h3>'
+        + '<p><b>什么时候用：</b>' + esc(m.when) + '</p>'
+        + '<p><b>步骤：</b></p><ol>' + (m.steps || []).map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>';
+      if (m.example) {
+        html += '<p><b>例题：</b>' + esc(m.example.q) + '</p>'
+          + '<button class="btn small" onclick="toggleAns(\'mx-' + m.id + '\')">看答案</button>'
+          + '<div id="mx-' + m.id + '" class="ans hidden"><p><b>答案：</b>' + esc(m.example.a) + '</p><p><b>解析：</b>' + esc(m.example.s) + '</p></div>';
+      }
+      html += '</div>';
+    });
+    html += '</div>';
+  }
   // 本章公式小结
   html += '<div class="card"><h2>本章公式小结</h2>' + formulaTableHTML(c.formulas || []) + '</div>';
   var body = document.getElementById("chBody"); if (body) { body.innerHTML = html; renderMath(); }
