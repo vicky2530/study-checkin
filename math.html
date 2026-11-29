@@ -45,6 +45,7 @@
   .ans { background: #f2f7f4; border-left: 3px solid var(--green); padding: 10px 12px; border-radius: 0 8px 8px 0; margin: 8px 0; }
   .ans.hidden { display: none; }
   .pit { background: #fdf6ec; border-left: 3px solid var(--amber); padding: 10px 12px; border-radius: 0 8px 8px 0; margin: 8px 0; }
+  .approach-box { background: var(--primary-light); border-left: 3px solid var(--primary); padding: 10px 12px; border-radius: 0 8px 8px 0; margin: 8px 0; }
   .formula { background: #f4f6fb; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 8px 0; overflow-x: auto; }
   table.formula-table { width: 100%; border-collapse: collapse; font-size: 14px; }
   table.formula-table td, table.formula-table th { border: 1px solid var(--border); padding: 8px; text-align: left; vertical-align: top; }
@@ -138,7 +139,7 @@ function renderHome() {
       + '<p class="muted">' + esc(d.ch.title) + ' · ' + esc(d.sec.title) + ' · ' + esc(d.pt.title) + ' ' + levelBadge(d.ex.level) + '</p>'
       + '<p>' + esc(d.ex.q) + '</p>'
       + '<button class="btn" onclick="toggleAns(\'daily-ans\')">自查</button>'
-      + '<div id="daily-ans" class="ans hidden"><p><b>答案：</b>' + esc(d.ex.a) + '</p><p><b>解析：</b>' + esc(d.ex.s) + '</p></div>'
+      + '<div id="daily-ans" class="ans hidden"><p><b>答案：</b>' + esc(d.ex.a) + '</p>' + (d.ex.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(d.ex.approach) + '</div>' : '') + '<p><b>分步解析：</b>' + esc(d.ex.s) + '</p></div>'
       + (daily[today] ? '<button class="btn" disabled>✓ 今天已完成</button>'
         : '<button class="btn ghost" onclick="setDailyDone()">打卡：今天已完成</button>')
       + '</div>';
@@ -224,7 +225,7 @@ function exerciseHTML(e) {
   return '<div class="card" style="margin:10px 0"><p>' + levelBadge(e.level) + esc(e.q) + '</p>'
     + '<button class="btn small" onclick="toggleAns(\'a-' + e.id + '\');recordAttempt(\'' + e.id + '\')">自查</button>'
     + '<button class="btn small ghost" onclick="addMistake(\'' + e.id + '\')">加入错题库</button>'
-    + '<div id="a-' + e.id + '" class="ans hidden"><p><b>答案：</b>' + esc(e.a) + '</p><p><b>解析：</b>' + esc(e.s) + '</p></div></div>';
+    + '<div id="a-' + e.id + '" class="ans hidden"><p><b>答案：</b>' + esc(e.a) + '</p>' + (e.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(e.approach) + '</div>' : '') + '<p><b>分步解析：</b>' + esc(e.s) + '</p></div></div>';
 }
 function toggleLearned(pid) { var prog = getProgress(); if (prog[pid]) delete prog[pid]; else prog[pid] = true; storeSet("math-progress", prog); if (curTab === "chapters") renderChapter(); else if (curTab === "home") renderHome(); }
 function jumpPoint(pid) { var el = document.getElementById("point-" + pid); if (el) { el.scrollIntoView(); el.classList.add("flash"); setTimeout(function () { el.classList.remove("flash"); }, 1500); } }
