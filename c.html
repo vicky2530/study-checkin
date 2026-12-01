@@ -104,6 +104,7 @@
   <section id="view-errors" style="display:none"></section>
   <section id="view-prompt" style="display:none"></section>
   <section id="view-cheat" style="display:none"></section>
+  <section id="view-exam" style="display:none"></section>
 </main>
 
 <div class="modal-bg" id="modal-bg">
@@ -146,6 +147,8 @@ function findTopic(topicId) {
   return null;
 }
 function switchTab(tab) {
+  /* 考试中途点页签 = 退出考试；全模块测试的进度已保存，可断点续做 */
+  if (examState) { stopExamTimers(); if (examState.kind === "full") saveFullProgress(); examState = null; }
   ["map", "bank", "errors", "prompt", "cheat"].forEach(function (t) {
     document.getElementById("tab-" + t).classList.toggle("active", t === tab);
     document.getElementById("view-" + t).style.display = t === tab ? "" : "none";
@@ -166,10 +169,18 @@ function renderMap() {
   var html = "";
   html += dailyCardHtml(prog);
   html += progressBarHtml(doneTotal, totalProbs);
+  html += fullTestCardHtml();
+  html += dashboardHtml(prog);
   DATA.modules.forEach(function (m) {
     var mTotal = 0, mDone = 0;
     m.topics.forEach(function (t) { t.problems.forEach(function (p) { mTotal++; if (prog[p.id] === "correct") mDone++; }); });
+    var mn = parseInt(String(m.id).replace("m", ""), 10);
+    var qRecs = loadQuizRecords().filter(function (r) { return r.module === mn; });
+    var qBest = qRecs.length ? Math.max.apply(null, qRecs.map(function (r) { return r.score; })) : null;
+    var fBest = fullBestForModule(mn);
     html += '<div class="card"><h2>' + esc(m.num) + " " + esc(m.title) + '</h2><p class="muted">' + esc(m.desc) + " · 本模块已做对 " + mDone + " / " + mTotal + " 道</p>";
+    html += '<p class="muted">模块测试：' + (qRecs.length ? "考过 " + qRecs.length + " 次，最高分 " + qBest + "/100" : "还没考过") + " · 全模块测试本模块最高：" + (fBest ? fBest.correct + "/" + fBest.total : "未考过") + '</p>';
+    html += '<button class="btn" onclick="startModuleTest(' + mn + ')">模块测试（10 题 · 30 分钟）</button>';
     m.topics.forEach(function (t) {
       html += '<div class="card" style="background:#fafbff"><div class="topic-head" onclick="toggleTopic(\'' + t.id + '\')"><b>' + esc(t.title) + '</b><span class="muted">' + t.problems.length + ' 道题 · 点击展开讲解</span></div>';
       html += '<div id="topic-' + t.id + '" style="display:none">';
@@ -592,6 +603,504 @@ function renderCheat() {
   + '<tr><td>expected \'}\' / 括号不匹配</td><td>花括号少了或多了</td><td>从内往外数括号；VS Code 里点一下括号看配对</td></tr>'
   + '</table></div>';
   document.getElementById("view-cheat").innerHTML = html;
+}
+
+/* ---------- 考试：模块测试 / 全模块测试 / 进度看板 ---------- */
+var QUIZ_KEY = "c-quiz-records";
+var FULL_KEY = "c-full-records";
+var FULL_PROG_KEY = "c-full-in-progress";
+var FULL_SEED = 20261201;
+var MODULE_TEST_MINUTES = 30;
+var FULL_TEST_MINUTES = 60;
+/* 每套卷的理论题分布（固定）：m1 2, m2 2, m3 1, m4 2, m5 1, m6 1, m7 1 */
+var FULL_THEORY_DIST = { 1: 2, 2: 2, 3: 1, 4: 2, 5: 1, 6: 1, 7: 1 };
+/* 编程题分布：第 1-5 套 m4 2 道、第 6-10 套 m4 1 道、m5 2 道 */
+var FULL_PRAC_DIST_A = { 1: 2, 2: 2, 3: 1, 4: 2, 5: 1, 6: 1, 7: 1 };
+var FULL_PRAC_DIST_B = { 1: 2, 2: 2, 3: 1, 4: 1, 5: 2, 6: 1, 7: 1 };
+
+/* ---- 纯函数（无 DOM，可单测；通过 window.C_EXAM 对外暴露） ---- */
+function mulberry32(seed) {
+  var a = seed | 0;
+  return function () {
+    a = a + 0x6D2B79F5 | 0;
+    var t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function shuffleSeeded(arr, seed) {
+  var a = arr.slice();
+  var rnd = mulberry32(seed);
+  for (var i = a.length - 1; i > 0; i--) {
+    var j = Math.floor(rnd() * (i + 1));
+    var tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+  }
+  return a;
+}
+function moduleNumOf(m) { return parseInt(String(m.id).replace("m", ""), 10); }
+function collectTheory(moduleNum) {
+  var out = [];
+  DATA.modules.forEach(function (m) {
+    if (moduleNumOf(m) !== moduleNum) return;
+    m.topics.forEach(function (t) {
+      (t.theory || []).forEach(function (q) {
+        out.push({ kind: "theory", id: q.id, module: moduleNum, topicId: t.id, topicTitle: m.title + " · " + t.title, q: q.q, a: q.a, s: q.s });
+      });
+    });
+  });
+  return out;
+}
+function collectPractice(moduleNum) {
+  var out = [];
+  DATA.modules.forEach(function (m) {
+    if (moduleNumOf(m) !== moduleNum) return;
+    m.topics.forEach(function (t) {
+      t.problems.forEach(function (p) {
+        out.push({ kind: "practice", id: p.id, module: moduleNum, topicId: t.id, topicTitle: m.title + " · " + t.title, title: p.title, level: p.level, statement: p.statement, input: p.input, output: p.output, sampleIn: p.sampleIn, sampleOut: p.sampleOut, hint: p.hint, answer: p.answer, analysis: p.analysis, source: p.source });
+      });
+    });
+  });
+  return out;
+}
+function findQuestionById(id) {
+  for (var mn = 1; mn <= 7; mn++) {
+    var th = collectTheory(mn);
+    for (var i = 0; i < th.length; i++) if (th[i].id === id) return th[i];
+    var pr = collectPractice(mn);
+    for (var j = 0; j < pr.length; j++) if (pr[j].id === id) return pr[j];
+  }
+  return null;
+}
+/* 模块测试抽题：5 道理论 + 5 道编程（理论库未满时按实际数量抽） */
+function drawModuleTest(moduleNum, seed) {
+  seed = seed == null ? (Date.now() % 2147483647) : seed;
+  var th = shuffleSeeded(collectTheory(moduleNum), seed).slice(0, 5);
+  var pr = shuffleSeeded(collectPractice(moduleNum), seed + 1).slice(0, 5);
+  return shuffleSeeded(th.concat(pr), seed + 2);
+}
+/* 全模块测试发卷：每个模块的题库用固定种子洗一次，再按套依次切段，10 套零重复 */
+function dealFullSet(setNum) {
+  var questions = [];
+  var mn, s, offset;
+  for (mn = 1; mn <= 7; mn++) {
+    var tBank = shuffleSeeded(collectTheory(mn), FULL_SEED + mn * 1000);
+    offset = 0;
+    for (s = 1; s < setNum; s++) offset += FULL_THEORY_DIST[mn];
+    questions = questions.concat(tBank.slice(offset, offset + FULL_THEORY_DIST[mn]));
+  }
+  var dist = setNum <= 5 ? FULL_PRAC_DIST_A : FULL_PRAC_DIST_B;
+  for (mn = 1; mn <= 7; mn++) {
+    var pBank = shuffleSeeded(collectPractice(mn), FULL_SEED + 777 + mn * 1000);
+    offset = 0;
+    for (s = 1; s < setNum; s++) offset += (s <= 5 ? FULL_PRAC_DIST_A : FULL_PRAC_DIST_B)[mn];
+    questions = questions.concat(pBank.slice(offset, offset + dist[mn]));
+  }
+  return shuffleSeeded(questions, FULL_SEED + setNum * 7919);
+}
+function dealAllFullSets() {
+  var out = [];
+  for (var s = 1; s <= 10; s++) out.push(dealFullSet(s));
+  return out;
+}
+function calcScore(judgments, questions, pointsEach) {
+  var correct = 0;
+  questions.forEach(function (q) { if (judgments[q.id] === true) correct++; });
+  return { correct: correct, total: questions.length, score: correct * pointsEach };
+}
+/* 断点续做：剩余时间 = 保存时剩余 - 刷新间隔；<=0 则过期 */
+function computeResumeRemaining(saved, nowMs) {
+  return Math.max(0, saved.remainingMs - (nowMs - saved.savedAt));
+}
+/* 看板聚合：正确率只按考试判分记录算（模块测试 + 全模块测试） */
+function aggregateDashboard(quizRecords, fullRecords, progress) {
+  var perModule = {};
+  var mn;
+  for (mn = 1; mn <= 7; mn++) {
+    var m = DATA.modules[mn - 1];
+    var done = 0, total = 0;
+    m.topics.forEach(function (t) {
+      t.problems.forEach(function (p) { total++; if (progress[p.id] === "correct") done++; });
+    });
+    perModule[mn] = { done: done, total: total, correct: 0, totalTest: 0, acc: null, quizBest: null, fullBest: null };
+  }
+  (quizRecords || []).forEach(function (r) {
+    var pm = perModule[r.module]; if (!pm) return;
+    pm.correct += r.correct; pm.totalTest += r.total;
+    if (pm.quizBest == null || r.score > pm.quizBest) pm.quizBest = r.score;
+  });
+  (fullRecords || []).forEach(function (r) {
+    var by = r.byModule || {};
+    for (var k in by) {
+      var n = parseInt(k.replace("m", ""), 10);
+      var pm = perModule[n]; if (!pm) continue;
+      pm.correct += by[k].correct; pm.totalTest += by[k].total;
+      if (!pm.fullBest || by[k].correct > pm.fullBest.correct) pm.fullBest = { correct: by[k].correct, total: by[k].total };
+    }
+  });
+  var overall = { correct: 0, total: 0, acc: null };
+  var weakest = null;
+  for (mn = 1; mn <= 7; mn++) {
+    var pm = perModule[mn];
+    pm.acc = pm.totalTest ? pm.correct / pm.totalTest : null;
+    overall.correct += pm.correct; overall.total += pm.totalTest;
+    if (pm.acc != null && (!weakest || pm.acc < weakest.acc)) weakest = { module: mn, acc: pm.acc };
+  }
+  overall.acc = overall.total ? overall.correct / overall.total : null;
+  return { perModule: perModule, overall: overall, weakest: weakest };
+}
+window.C_EXAM = {
+  mulberry32: mulberry32, shuffleSeeded: shuffleSeeded,
+  collectTheory: collectTheory, collectPractice: collectPractice, findQuestionById: findQuestionById,
+  drawModuleTest: drawModuleTest, dealFullSet: dealFullSet, dealAllFullSets: dealAllFullSets,
+  calcScore: calcScore, computeResumeRemaining: computeResumeRemaining, aggregateDashboard: aggregateDashboard,
+  FULL_THEORY_DIST: FULL_THEORY_DIST, FULL_PRAC_DIST_A: FULL_PRAC_DIST_A, FULL_PRAC_DIST_B: FULL_PRAC_DIST_B
+};
+
+/* ---- 记录读写（只新增 c-quiz-records / c-full-records / c-full-in-progress） ---- */
+function loadQuizRecords() { try { return JSON.parse(localStorage.getItem(QUIZ_KEY)) || []; } catch (e) { return []; } }
+function saveQuizRecords(r) { localStorage.setItem(QUIZ_KEY, JSON.stringify(r)); }
+function loadFullRecords() { try { return JSON.parse(localStorage.getItem(FULL_KEY)) || []; } catch (e) { return []; } }
+function saveFullRecords(r) { localStorage.setItem(FULL_KEY, JSON.stringify(r)); }
+function loadFullProgress() { try { return JSON.parse(localStorage.getItem(FULL_PROG_KEY)) || null; } catch (e) { return null; } }
+function clearFullProgress() { localStorage.removeItem(FULL_PROG_KEY); }
+function saveFullProgress() {
+  if (!examState || examState.kind !== "full") return;
+  var remain = Math.max(0, examState.deadline - Date.now());
+  localStorage.setItem(FULL_PROG_KEY, JSON.stringify({
+    set: examState.set,
+    questionIds: examState.questions.map(function (q) { return q.id; }),
+    judgments: examState.judgments,
+    startedAt: examState.startedAt,
+    remainingMs: remain,
+    savedAt: Date.now()
+  }));
+}
+function fullBestForModule(moduleNum) {
+  var best = null;
+  loadFullRecords().forEach(function (r) {
+    var b = (r.byModule || {})["m" + moduleNum];
+    if (b && (!best || b.correct > best.correct)) best = b;
+  });
+  return best;
+}
+function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  var m = Math.floor(sec / 60), s = sec % 60;
+  return (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
+}
+
+/* ---- 考试运行时状态 ---- */
+var examState = null;       /* {kind:'module'|'full', module/set, questions, judgments, pointsEach, minutes, startedAt, deadline, timerId, saveTimerId} */
+var lastExamResult = null;  /* 交卷后保留，供“记入错题库”用 */
+function stopExamTimers() {
+  if (!examState) return;
+  if (examState.timerId) clearInterval(examState.timerId);
+  if (examState.saveTimerId) clearInterval(examState.saveTimerId);
+  examState.timerId = null; examState.saveTimerId = null;
+}
+function showExamView(html) {
+  stopExamTimers();
+  ["map", "bank", "errors", "prompt", "cheat"].forEach(function (t) {
+    document.getElementById("tab-" + t).classList.remove("active");
+    document.getElementById("view-" + t).style.display = "none";
+  });
+  var v = document.getElementById("view-exam");
+  v.style.display = "";
+  v.innerHTML = html;
+  if (window.scrollTo) window.scrollTo(0, 0);
+}
+function backToMap() { stopExamTimers(); examState = null; switchTab("map"); }
+function examHeadHtml(title, desc) {
+  return '<div class="card"><h2>' + esc(title) + '</h2><p class="muted">' + esc(desc) + '</p><p>剩余时间：<b id="exam-timer">--:--</b></p></div>';
+}
+function examQuestionHtml(q, i) {
+  var html = '<div class="card" style="background:#fafbff">';
+  html += '<p><b>第 ' + (i + 1) + ' 题</b> <span class="badge topic">' + esc(q.topicTitle) + '</span> <span class="badge ' + (q.kind === "theory" ? "basic" : "mid") + '">' + (q.kind === "theory" ? "理论" : "编程") + '</span> <span id="exam-mark-' + i + '"></span></p>';
+  if (q.kind === "theory") {
+    html += "<p>" + esc(q.q) + "</p>";
+    html += '<div class="answer-box" id="exam-ans-' + i + '"><h3>答案</h3><p>' + esc(q.a) + "</p><p class=\"muted\">" + esc(q.s || "") + "</p></div>";
+  } else {
+    html += "<p><b>" + esc(q.title) + "</b> " + levelBadge(q.level) + "</p>";
+    html += "<p>" + esc(q.statement) + "</p>";
+    html += '<p class="muted">输入说明：' + esc(q.input) + "<br>输出说明：" + esc(q.output) + "</p>";
+    html += "<pre class=\"light\">示例输入：" + esc(q.sampleIn) + "\n示例输出：" + esc(q.sampleOut) + "</pre>";
+    html += '<div class="answer-box" id="exam-ans-' + i + '"><h3>参考答案</h3><pre>' + esc(q.answer) + "</pre><h3>解析</h3><p>" + esc(q.analysis) + "</p></div>";
+  }
+  html += '<button class="btn small" id="exam-show-' + i + '" onclick="examShowAnswer(' + i + ')">看答案</button>';
+  html += '<span id="exam-judge-' + i + '" style="display:none"> <button class="btn small" onclick="examJudge(' + i + ', true)">我做对了</button> <button class="btn danger small" onclick="examJudge(' + i + ', false)">我做错了</button></span>';
+  html += "</div>";
+  return html;
+}
+function examQuestionsHtml() {
+  var html = "";
+  examState.questions.forEach(function (q, i) { html += examQuestionHtml(q, i); });
+  return html;
+}
+function examShowAnswer(i) {
+  var box = document.getElementById("exam-ans-" + i);
+  if (box) box.classList.add("open");
+  var b = document.getElementById("exam-show-" + i);
+  if (b) b.style.display = "none";
+  var j = document.getElementById("exam-judge-" + i);
+  if (j) j.style.display = "";
+}
+function examJudge(i, ok) {
+  if (!examState) return;
+  var q = examState.questions[i];
+  examState.judgments[q.id] = ok;
+  var mark = document.getElementById("exam-mark-" + i);
+  if (mark) {
+    mark.textContent = ok ? "✓ 已判：做对了" : "✗ 已判：做错了";
+    mark.style.color = ok ? "var(--green)" : "var(--red)";
+  }
+  if (examState.kind === "full") saveFullProgress();
+}
+function startExamTimer() {
+  updateExamTimer();
+  examState.timerId = setInterval(function () {
+    if (!examState) return;
+    updateExamTimer();
+    if (examState.deadline - Date.now() <= 0) submitExam(true);
+  }, 1000);
+}
+function updateExamTimer() {
+  var el = document.getElementById("exam-timer");
+  if (!el || !examState) return;
+  el.textContent = fmtTime(Math.max(0, examState.deadline - Date.now()) / 1000);
+}
+function restoreJudgedMarks() {
+  examState.questions.forEach(function (q, i) {
+    if (examState.judgments[q.id] === undefined) return;
+    examShowAnswer(i);
+    var ok = examState.judgments[q.id] === true;
+    var mark = document.getElementById("exam-mark-" + i);
+    if (mark) {
+      mark.textContent = ok ? "✓ 已判：做对了" : "✗ 已判：做错了";
+      mark.style.color = ok ? "var(--green)" : "var(--red)";
+    }
+  });
+}
+
+/* ---- 模块测试 ---- */
+function startModuleTest(moduleNum) {
+  var questions = drawModuleTest(moduleNum);
+  var theoryCount = questions.filter(function (q) { return q.kind === "theory"; }).length;
+  examState = {
+    kind: "module", module: moduleNum, questions: questions, judgments: {},
+    pointsEach: 10, minutes: MODULE_TEST_MINUTES,
+    startedAt: Date.now(), deadline: Date.now() + MODULE_TEST_MINUTES * 60000,
+    timerId: null, saveTimerId: null
+  };
+  var html = examHeadHtml("模块测试 · " + DATA.modules[moduleNum - 1].title,
+    "10 道题（理论 5 + 编程 5），每题 10 分，满分 100 分，限时 30 分钟。先点“看答案”，再点“我做对了 / 我做错了”自判，没判的按错算。");
+  if (theoryCount < 5) html += '<div class="card"><p class="muted">理论题库还没加载完，本次只有 ' + questions.length + ' 道题（理论 ' + theoryCount + ' 道），等理论数据补齐后恢复 10 道题。</p></div>';
+  html += examQuestionsHtml();
+  html += '<div class="card"><button class="btn" onclick="submitExam(false)">交卷</button> <button class="btn ghost" onclick="backToMap()">退出（不保存）</button></div>';
+  showExamView(html);
+  startExamTimer();
+}
+
+/* ---- 全模块测试：选卷 / 开考 / 续做 / 放弃 ---- */
+function renderFullHome() {
+  var full = loadFullRecords();
+  var prog = loadFullProgress();
+  var html = '<div class="card"><h2>全模块测试 · 选卷</h2><p class="muted">每套 20 题：理论 10 道 + 编程 10 道，每题 5 分，满分 100 分，限时 60 分钟。先点“看答案”再自判对错，没判的按错算。10 套卷子题目不重复，进度每 10 秒自动保存，刷新后可以继续。</p><button class="btn ghost" onclick="backToMap()">← 返回模块地图</button></div>';
+  if (prog) {
+    var remain = computeResumeRemaining(prog, Date.now());
+    if (remain > 0) {
+      var judgedCount = Object.keys(prog.judgments || {}).length;
+      html += '<div class="card"><h2>上次没考完</h2><p>第 ' + prog.set + ' 套，剩余 ' + fmtTime(remain / 1000) + '，已判 ' + judgedCount + ' / 20 题。</p>'
+        + '<button class="btn" onclick="startFullSet(' + prog.set + ', true)">继续上次测试</button> '
+        + '<button class="btn danger" onclick="abandonFullTest()">放弃本次测试</button></div>';
+    } else {
+      clearFullProgress();
+    }
+  }
+  var doneSets = {};
+  full.forEach(function (r) { doneSets[r.set] = true; });
+  for (var s = 1; s <= 10; s++) {
+    var recs = full.filter(function (r) { return r.set === s; });
+    var best = recs.length ? Math.max.apply(null, recs.map(function (r) { return r.score; })) : null;
+    html += '<div class="card"><b>第 ' + s + ' 套</b> <span class="muted">' + (recs.length ? "考过 " + recs.length + " 次，最高分 " + best + "/100" : "还没考过") + '</span><br><button class="btn" onclick="startFullSet(' + s + ', false)">开始考试</button></div>';
+  }
+  if (full.length) {
+    html += '<div class="card"><h2>考试记录</h2>';
+    full.slice().reverse().forEach(function (r) {
+      html += "<p class=\"muted\">第 " + r.set + " 套 · " + esc(r.date) + " · " + r.score + "/100（对 " + r.correct + "/" + r.total + "）· 用时 " + esc(r.timeUsed || "") + "</p>";
+    });
+    html += "</div>";
+  }
+  showExamView(html);
+}
+function startFullSet(setNum, resume) {
+  var saved = resume ? loadFullProgress() : null;
+  var questions = null, judgments = {}, deadline = 0, startedAt = Date.now();
+  if (saved && saved.set === setNum) {
+    var restored = [];
+    (saved.questionIds || []).forEach(function (id) { var q = findQuestionById(id); if (q) restored.push(q); });
+    if (restored.length === 20) {
+      var remain = computeResumeRemaining(saved, Date.now());
+      if (remain <= 0) {
+        /* 续做时已过期：按现有判分直接自动交卷 */
+        examState = { kind: "full", set: setNum, questions: restored, judgments: saved.judgments || {}, pointsEach: 5, minutes: FULL_TEST_MINUTES, startedAt: saved.startedAt || Date.now(), deadline: Date.now(), timerId: null, saveTimerId: null };
+        submitExam(true);
+        return;
+      }
+      questions = restored;
+      judgments = saved.judgments || {};
+      deadline = Date.now() + remain;
+      startedAt = saved.startedAt || Date.now();
+    }
+  }
+  if (!questions) {
+    questions = dealFullSet(setNum);
+    judgments = {};
+    deadline = Date.now() + FULL_TEST_MINUTES * 60000;
+    startedAt = Date.now();
+  }
+  examState = {
+    kind: "full", set: setNum, questions: questions, judgments: judgments,
+    pointsEach: 5, minutes: FULL_TEST_MINUTES,
+    startedAt: startedAt, deadline: deadline, timerId: null, saveTimerId: null
+  };
+  var html = examHeadHtml("全模块测试 · 第 " + setNum + " 套",
+    "20 道题（理论 10 + 编程 10），每题 5 分，满分 100 分，限时 60 分钟。先点“看答案”，再点“我做对了 / 我做错了”自判，没判的按错算。进度每 10 秒自动保存，刷新后可以继续。");
+  if (questions.length < 20) html += '<div class="card"><p class="muted">理论题库还没加载完，本次只有 ' + questions.length + ' 道题，等理论数据补齐后恢复 20 道题。</p></div>';
+  html += examQuestionsHtml();
+  html += '<div class="card"><button class="btn" onclick="submitExam(false)">交卷</button> <button class="btn danger" onclick="abandonFullTest()">放弃本次测试</button></div>';
+  showExamView(html);
+  restoreJudgedMarks();
+  startExamTimer();
+  examState.saveTimerId = setInterval(function () { if (examState && examState.kind === "full") saveFullProgress(); }, 10000);
+  saveFullProgress();
+}
+function abandonFullTest() {
+  if (!confirm("确定放弃本次测试吗？进度会清空。")) return;
+  stopExamTimers();
+  examState = null;
+  clearFullProgress();
+  renderFullHome();
+}
+
+/* ---- 交卷与成绩 ---- */
+function submitExam(auto) {
+  if (!examState) return;
+  stopExamTimers();
+  var st = examState; examState = null;
+  var res = calcScore(st.judgments, st.questions, st.pointsEach);
+  var timeUsedSec = Math.min(Math.round((Date.now() - st.startedAt) / 1000), st.minutes * 60);
+  var dateStr = new Date().toISOString().slice(0, 10);
+  if (st.kind === "module") {
+    var recs = loadQuizRecords();
+    recs.push({ module: st.module, date: dateStr, score: res.score, correct: res.correct, total: st.questions.length, timeUsed: fmtTime(timeUsedSec) });
+    saveQuizRecords(recs);
+  } else {
+    var byModule = {};
+    st.questions.forEach(function (q) {
+      var k = "m" + q.module;
+      if (!byModule[k]) byModule[k] = { correct: 0, total: 0 };
+      byModule[k].total++;
+      if (st.judgments[q.id] === true) byModule[k].correct++;
+    });
+    var frecs = loadFullRecords();
+    frecs.push({ set: st.set, date: dateStr, score: res.score, correct: res.correct, total: st.questions.length, timeUsed: fmtTime(timeUsedSec), byModule: byModule });
+    saveFullRecords(frecs);
+    clearFullProgress();
+  }
+  lastExamResult = { questions: st.questions, judgments: st.judgments };
+  showExamView(examResultHtml(st, res, auto, timeUsedSec));
+}
+function examResultHtml(st, res, auto, timeUsedSec) {
+  var title = st.kind === "module" ? "模块测试成绩 · " + DATA.modules[st.module - 1].title : "全模块测试成绩 · 第 " + st.set + " 套";
+  var html = '<div class="card"><h2>' + esc(title) + '</h2><p>' + (auto ? "时间到，已自动交卷。" : "已交卷。") + '</p>'
+    + "<p>得分：<b>" + res.score + " / " + (res.total * st.pointsEach) + " 分</b>，做对 " + res.correct + " / " + res.total + " 题，用时 " + fmtTime(timeUsedSec) + "。</p>";
+  if (st.kind === "full") html += '<button class="btn" onclick="renderFullHome()">再考一套</button>';
+  else html += '<button class="btn" onclick="startModuleTest(' + st.module + ')">再考一次</button>';
+  html += ' <button class="btn ghost" onclick="backToMap()">返回模块地图</button></div>';
+  st.questions.forEach(function (q, i) {
+    var ok = st.judgments[q.id] === true;
+    html += '<div class="card"><p><b>第 ' + (i + 1) + ' 题</b> ' + (ok ? '<span class="done-mark">✓ 做对了</span>' : '<span style="color:var(--red);font-weight:bold">✗ 做错了 / 没判</span>') + ' <span class="badge topic">' + esc(q.topicTitle) + "</span></p>";
+    if (q.kind === "theory") {
+      html += "<p>" + esc(q.q) + "</p><h3>答案</h3><p>" + esc(q.a) + "</p><p class=\"muted\">" + esc(q.s || "") + "</p>";
+    } else {
+      html += "<p><b>" + esc(q.title) + "</b></p><p>" + esc(q.statement) + "</p><h3>参考答案</h3><pre>" + esc(q.answer) + "</pre><h3>解析</h3><p>" + esc(q.analysis) + "</p>";
+    }
+    if (!ok) html += '<button class="btn danger small" onclick="addExamMistake(' + i + ')">记入错题库</button>';
+    html += "</div>";
+  });
+  return html;
+}
+/* 错题一键进错题库：预填题目、所属知识点和正确答案，三项分析由用户自己填 */
+function addExamMistake(i) {
+  if (!lastExamResult) return;
+  var q = lastExamResult.questions[i];
+  openMistakeModal({
+    title: q.kind === "theory" ? q.q : q.title,
+    topic: q.topicTitle,
+    error: "", understanding: "", detail: "",
+    myCode: "",
+    correctCode: q.kind === "theory" ? q.a + (q.s ? "\n解析：" + q.s : "") : q.answer
+  });
+}
+
+/* ---- 进度看板（地图顶部） ---- */
+function fullTestCardHtml() {
+  var full = loadFullRecords();
+  var doneSets = {};
+  full.forEach(function (r) { doneSets[r.set] = true; });
+  var count = Object.keys(doneSets).length;
+  return '<div class="card daily-card"><h2>全模块测试</h2><p>10 套固定卷子，每套 20 题（理论 10 + 编程 10），满分 100 分，限时 60 分钟。已考过 ' + count + ' / 10 套。</p><button class="btn" onclick="renderFullHome()">选一套开始考</button></div>';
+}
+function goToMistake(id) {
+  mistakeFilter = "all";
+  switchTab("errors");
+  var el = document.getElementById("mistake-" + id);
+  if (el) { el.style.display = ""; el.scrollIntoView({ behavior: "smooth", block: "center" }); }
+}
+function dashboardHtml(prog) {
+  var agg = aggregateDashboard(loadQuizRecords(), loadFullRecords(), prog);
+  var html = "";
+  /* (a) 今日待复习 */
+  var todo = loadMistakes().filter(function (m) { return m.status !== "已掌握"; });
+  html += '<div class="card"><h2>今日待复习</h2>';
+  if (!todo.length) {
+    html += '<p class="muted">今天复习完了，错题都掌握了，继续保持！</p>';
+  } else {
+    html += '<p class="muted">还剩 ' + todo.length + ' 道没掌握，复习完点“标为已掌握”。</p>';
+    todo.forEach(function (m) {
+      html += '<div class="card" style="background:#fafbff"><b>' + esc(m.title) + '</b> <span class="muted">' + esc(m.topic || "") + " · " + esc(m.date || "") + '</span><br>'
+        + '<button class="btn small" onclick="goToMistake(\'' + m.id + '\')">去重做</button>'
+        + '<button class="btn ghost small" onclick="markMastered(\'' + m.id + '\');renderMap()">标为已掌握</button></div>';
+    });
+  }
+  html += "</div>";
+  /* (b) 全模块测试成绩 */
+  var full = loadFullRecords();
+  html += '<div class="card"><h2>全模块测试成绩</h2>';
+  if (!full.length) {
+    html += '<p class="muted">还没考过全模块测试，10 套卷子等你来挑战。</p><button class="btn" onclick="renderFullHome()">去全模块测试</button>';
+  } else {
+    var best = Math.max.apply(null, full.map(function (r) { return r.score; }));
+    var last = full[full.length - 1];
+    html += "<p>考过 <b>" + full.length + "</b> 套，最高分 <b>" + best + "/100</b>；最新一套：<b>" + last.score + "/100</b>（第 " + last.set + " 套 · " + esc(last.date) + "）</p>";
+    html += '<button class="btn" onclick="renderFullHome()">去全模块测试</button>';
+  }
+  html += "</div>";
+  /* (c) 分模块表 + (d)(e) */
+  html += '<div class="card"><h2>分模块表</h2>';
+  html += '<table class="cheat"><tr><th>模块</th><th>知识点</th><th>练习题</th><th>已做</th><th>正确率</th><th>模块测试最高分</th><th>全模块测试最高分</th></tr>';
+  DATA.modules.forEach(function (m) {
+    var mn = parseInt(String(m.id).replace("m", ""), 10);
+    var pm = agg.perModule[mn];
+    html += "<tr><td>" + esc(m.title) + "</td><td>" + m.topics.length + "</td><td>" + pm.total + "</td><td>" + pm.done + "</td><td>" + (pm.acc == null ? "—" : Math.round(pm.acc * 100) + "%") + "</td><td>" + (pm.quizBest == null ? "—" : pm.quizBest + "/100") + "</td><td>" + (pm.fullBest ? pm.fullBest.correct + "/" + pm.fullBest.total : "—") + "</td></tr>";
+  });
+  html += "</table>";
+  html += '<p class="muted">正确率只按考试判分记录算，平时自查的“我做对了”只计入“已做”，不计入正确率。</p>';
+  if (agg.weakest) html += "<p>最弱的一个模块：<b>" + esc(DATA.modules[agg.weakest.module - 1].title) + "</b>（正确率 " + Math.round(agg.weakest.acc * 100) + "%）</p>";
+  else html += '<p class="muted">还没有考试记录，考一次就有最弱模块分析。</p>';
+  if (agg.overall.acc != null) html += "<p>总体正确率：<b>" + Math.round(agg.overall.acc * 100) + "%</b>（" + agg.overall.correct + "/" + agg.overall.total + "）</p>";
+  html += "</div>";
+  return html;
 }
 
 /* ---------- 初始化 ---------- */
