@@ -78,6 +78,12 @@
   table.cheat th { background: var(--primary-light); color: var(--primary-dark); }
   table.cheat td code { font-family: monospace; background: #f0f1f8; padding: 0 4px; border-radius: 4px; }
   details { margin: 8px 0; }
+  .ai-answer { white-space: pre-wrap; word-break: break-word; background: #f6f7fd; border: 1px solid var(--border); border-radius: 8px; padding: 12px; min-height: 60px; font-size: 14px; }
+  .chip { display: inline-block; padding: 5px 10px; border: 1px solid var(--border); border-radius: 20px; background: #fff; color: var(--primary-dark); font-size: 13px; cursor: pointer; margin: 0 6px 6px 0; }
+  .chip:hover { background: var(--primary-light); }
+  .ai-qa { border-left: 3px solid var(--primary-light); padding: 8px 0 8px 12px; margin: 10px 0; }
+  .ai-qa .q { font-weight: bold; }
+  .ai-qa .a { white-space: pre-wrap; word-break: break-word; margin-top: 4px; }
   details summary { cursor: pointer; color: var(--primary); font-size: 14px; }
   @media (max-width: 600px) {
     header h1 { font-size: 19px; }
@@ -97,6 +103,7 @@
   <button id="tab-errors" onclick="switchTab('errors')">错题库 <span id="err-count"></span></button>
   <button id="tab-prompt" onclick="switchTab('prompt')">提示词</button>
   <button id="tab-cheat" onclick="switchTab('cheat')">速查表</button>
+  <button id="tab-ai" onclick="switchTab('ai')">问 AI</button>
 </nav>
 <main>
   <section id="view-map"></section>
@@ -104,6 +111,7 @@
   <section id="view-errors" style="display:none"></section>
   <section id="view-prompt" style="display:none"></section>
   <section id="view-cheat" style="display:none"></section>
+  <section id="view-ai" style="display:none"></section>
   <section id="view-exam" style="display:none"></section>
 </main>
 
@@ -149,7 +157,7 @@ function findTopic(topicId) {
 function switchTab(tab) {
   /* 考试中途点页签 = 退出考试；全模块测试的进度已保存，可断点续做 */
   if (examState) { stopExamTimers(); if (examState.kind === "full") saveFullProgress(); examState = null; }
-  ["map", "bank", "errors", "prompt", "cheat"].forEach(function (t) {
+  ["map", "bank", "errors", "prompt", "cheat", "ai"].forEach(function (t) {
     document.getElementById("tab-" + t).classList.toggle("active", t === tab);
     document.getElementById("view-" + t).style.display = t === tab ? "" : "none";
   });
@@ -158,6 +166,7 @@ function switchTab(tab) {
   if (tab === "errors") renderMistakes();
   if (tab === "prompt") renderPrompt();
   if (tab === "cheat") renderCheat();
+  if (tab === "ai") renderAI();
 }
 
 /* ---------- 模块地图 ---------- */
@@ -605,6 +614,73 @@ function renderCheat() {
   document.getElementById("view-cheat").innerHTML = html;
 }
 
+/* ---------- 问 AI：调本机后端（Flask /api/chat） ---------- */
+var AI_API = "http://127.0.0.1:5000/api/chat";
+var AI_HISTORY_KEY = "c-ai-history";
+var AI_TEACHER_PREFIX = "你是一位耐心细致的C语言老师，正在教一个零基础的大一新生。回答要简单直接、少用术语，概念先讲清楚再给代码，代码尽量短，能举小例子就举小例子。只回答C语言相关的问题。问题：";
+function buildAiQuestion(q) { return AI_TEACHER_PREFIX + String(q == null ? "" : q).trim(); }
+function loadAiHistory() { try { return JSON.parse(localStorage.getItem(AI_HISTORY_KEY)) || []; } catch (e) { return []; } }
+function saveAiHistory(list) { try { localStorage.setItem(AI_HISTORY_KEY, JSON.stringify((list || []).slice(0, 20))); } catch (e) {} }
+function renderAI() {
+  var html = '<div class="card"><h2>问 AI · C 语言答疑</h2>'
+    + '<p class="muted">遇到不会的概念、看不懂的报错、不知道怎么写，直接问。不用切到别的地方，答案就是模型现场给你的。</p>'
+    + '<p class="muted">注意：这个功能只在你电脑上能用，而且要先开着后端（运行 python app.py 的那个 cmd 窗口不能关）。在别人电脑或手机上打开这个页面是问不了的。</p></div>'
+    + '<div class="card"><label>你的问题</label>'
+    + '<textarea id="ai-q" placeholder="比如：for 循环和 while 循环有什么区别？"></textarea>'
+    + '<div><button class="btn" id="ai-ask" onclick="askAI()">问模型</button> <button class="btn ghost" onclick="clearAiBox()">清空</button> <span class="muted" id="ai-status"></span></div>'
+    + '<p class="muted">点下面这些也可以直接问：</p><div>'
+    + '<span class="chip" onclick="askAiExample(this)">for 循环和 while 循环有什么区别？</span>'
+    + '<span class="chip" onclick="askAiExample(this)">为什么 scanf 要加 &amp;？</span>'
+    + '<span class="chip" onclick="askAiExample(this)">数组下标越界会发生什么？</span>'
+    + '<span class="chip" onclick="askAiExample(this)">== 和 = 有什么区别？</span>'
+    + '</div></div>'
+    + '<div class="card"><h2>模型的回答</h2><div class="ai-answer" id="ai-answer">还没有回答。先在上面输入问题，再点「问模型」。</div></div>'
+    + '<div class="card" id="ai-history">' + aiHistoryInner(loadAiHistory()) + '</div>';
+  document.getElementById("view-ai").innerHTML = html;
+}
+function aiHistoryInner(hist) {
+  var html = '<h2>问过的记录</h2>';
+  if (!hist.length) { html += '<p class="muted">还没有问过，问一次就会记在这里，刷新不丢。</p>'; }
+  else {
+    hist.forEach(function (h) {
+      html += '<div class="ai-qa"><div class="q">问：' + esc(h.q) + '</div><div class="a">' + esc(h.a) + '</div><p class="muted">' + esc(h.date || "") + '</p></div>';
+    });
+    html += '<button class="btn ghost small" onclick="clearAiHistory()">清空记录</button>';
+  }
+  return html;
+}
+function askAiExample(el) { document.getElementById("ai-q").value = el.textContent; askAI(); }
+function clearAiBox() {
+  document.getElementById("ai-q").value = "";
+  document.getElementById("ai-answer").textContent = "还没有回答。先在上面输入问题，再点「问模型」。";
+  document.getElementById("ai-status").textContent = "";
+}
+function clearAiHistory() { saveAiHistory([]); document.getElementById("ai-history").innerHTML = aiHistoryInner([]); }
+async function askAI() {
+  var qEl = document.getElementById("ai-q");
+  var ansEl = document.getElementById("ai-answer");
+  var stEl = document.getElementById("ai-status");
+  var q = qEl ? qEl.value.trim() : "";
+  if (!q) { if (stEl) stEl.textContent = "先输入问题再问。"; return; }
+  if (ansEl) ansEl.textContent = "正在问模型，等一下…";
+  if (stEl) stEl.textContent = "";
+  try {
+    var res = await fetch(AI_API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: buildAiQuestion(q) }) });
+    var data = await res.json();
+    if (data.error) throw new Error(data.error);
+    var a = data.answer || "模型没有返回答案。";
+    if (ansEl) ansEl.textContent = a;
+    var hist = loadAiHistory();
+    hist.unshift({ q: q, a: a, date: new Date().toLocaleString("zh-CN") });
+    saveAiHistory(hist);
+    var hEl = document.getElementById("ai-history");
+    if (hEl) hEl.innerHTML = aiHistoryInner(loadAiHistory());
+  } catch (e) {
+    if (ansEl) ansEl.textContent = "连不上后端。先检查这 3 件：\n1. 后端窗口还开着吗？运行 python app.py 的那个 cmd 窗口不能关。\n2. 这个页面要在开着后端的同一台电脑上打开。\n3. 后端启动时有没有显示 Running on http://127.0.0.1:5000？";
+    if (stEl) stEl.textContent = "没连上。";
+  }
+}
+
 /* ---------- 考试：模块测试 / 全模块测试 / 进度看板 ---------- */
 var QUIZ_KEY = "c-quiz-records";
 var FULL_KEY = "c-full-records";
@@ -753,6 +829,7 @@ window.C_EXAM = {
   collectTheory: collectTheory, collectPractice: collectPractice, findQuestionById: findQuestionById,
   drawModuleTest: drawModuleTest, dealFullSet: dealFullSet, dealAllFullSets: dealAllFullSets,
   calcScore: calcScore, computeResumeRemaining: computeResumeRemaining, aggregateDashboard: aggregateDashboard,
+  buildAiQuestion: buildAiQuestion,
   FULL_THEORY_DIST: FULL_THEORY_DIST, FULL_PRAC_DIST_A: FULL_PRAC_DIST_A, FULL_PRAC_DIST_B: FULL_PRAC_DIST_B
 };
 
