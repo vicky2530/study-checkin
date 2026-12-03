@@ -38,6 +38,12 @@
   .btn.ghost:hover { background: var(--primary-light); }
   .btn.danger { background: #fff; color: var(--red); border-color: var(--red); }
   .btn.small { padding: 5px 10px; font-size: 13px; }
+  .ai-answer { white-space: pre-wrap; word-break: break-word; background: #f6f7fd; border: 1px solid var(--border); border-radius: 8px; padding: 12px; min-height: 60px; font-size: 14px; }
+  .chip { display: inline-block; padding: 5px 10px; border: 1px solid var(--border); border-radius: 20px; background: #fff; color: var(--primary-dark); font-size: 13px; cursor: pointer; margin: 0 6px 6px 0; }
+  .chip:hover { background: var(--primary-light); }
+  .ai-qa { border-left: 3px solid var(--primary-light); padding: 8px 0 8px 12px; margin: 10px 0; }
+  .ai-qa .q { font-weight: bold; }
+  .ai-qa .a { white-space: pre-wrap; word-break: break-word; margin-top: 4px; }
   .btn.on { background: var(--green); border-color: var(--green); }
   .btn:disabled { opacity: 0.5; cursor: default; }
   select, input[type=text], textarea { font-size: 14px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; width: 100%; margin: 4px 0; font-family: inherit; }
@@ -92,6 +98,7 @@
   <button data-tab="formulas" onclick="showTab('formulas')">公式速查</button>
   <button data-tab="mistakes" onclick="showTab('mistakes')">错题库 <span id="mistakeCount"></span></button>
   <button data-tab="progress" onclick="showTab('progress')">进度统计</button>
+  <button data-tab="ai" onclick="showTab('ai')">问 AI</button>
 </nav>
 <main id="main"></main>
 <script>
@@ -126,7 +133,131 @@ function showTab(t) {
   else if (t === "formulas") renderFormulas();
   else if (t === "mistakes") renderMistakes();
   else if (t === "progress") renderProgress();
+  else if (t === "ai") renderAI();
   updateMistakeCount();
+}
+/* ---------- 问 AI：调本机后端（Flask /api/chat），与 C 语言页同一套 ---------- */
+var AI_API = "http://127.0.0.1:5000/api/chat";
+var AI_HISTORY_KEY = "la-ai-history";
+var aiImageData = null; /* 当前贴上/上传的图片（base64），问完一次就清掉 */
+var AI_TEACHER_PREFIX = "你是一位耐心细致的线性代数老师，正在教一个零基础的大一新生。回答要简单直接、少用术语，概念先讲清楚再给推导或例题，步骤写清楚。只回答线性代数相关的问题。问题：";
+function buildAiQuestion(q) { return AI_TEACHER_PREFIX + String(q == null ? "" : q).trim(); }
+function loadAiHistory() { try { return JSON.parse(localStorage.getItem(AI_HISTORY_KEY)) || []; } catch (e) { return []; } }
+function saveAiHistory(list) { try { localStorage.setItem(AI_HISTORY_KEY, JSON.stringify((list || []).slice(0, 20))); } catch (e) {} }
+function renderAI() {
+  var html = '<div class="card"><h2>问 AI · 线性代数答疑</h2>'
+    + '<p class="muted">遇到不会的概念、看不懂的题、不知道怎么推导，直接问，文字或截图都行。不用切到别的地方，答案就是模型现场给你的。</p>'
+    + '<p class="muted">注意：这个功能只在你电脑上能用，而且要先开着后端（运行 python app.py 的那个 cmd 窗口不能关）。在别人电脑或手机上打开这个页面是问不了的。</p></div>'
+    + '<div class="card"><label>你的问题</label>'
+    + '<textarea id="ai-q" onpaste="aiPaste(event)" placeholder="比如：矩阵乘法为什么不满足交换律？也可以直接把题目截图粘贴进来，再问问题。"></textarea>'
+    + '<div><button class="btn" id="ai-ask" onclick="askAI()">问模型</button> <button class="btn ghost" onclick="clearAiBox()">清空</button> <span class="muted" id="ai-status"></span></div>'
+    + '<div style="margin-top:8px"><button class="btn ghost small" onclick="document.getElementById(\'ai-file\').click()">上传图片</button> <button class="btn ghost small" id="ai-remove-img" style="display:none" onclick="aiRemoveImage()">移除图片</button> <span class="muted">截图后点进问题框按 Ctrl+V 也能粘贴图片；图片只跟着这一次问题走，问完就清掉。</span></div>'
+    + '<input type="file" id="ai-file" accept="image/*" style="display:none" onchange="aiFileChanged(this)">'
+    + '<div><img id="ai-preview" style="display:none;max-width:100%;margin-top:8px;border:1px solid var(--border);border-radius:8px" alt="图片预览"></div>'
+    + '<p class="muted">点下面这些也可以直接问：</p><div>'
+    + '<span class="chip" onclick="askAiExample(this)">矩阵乘法为什么不满足交换律？</span>'
+    + '<span class="chip" onclick="askAiExample(this)">矩阵转置有什么性质？</span>'
+    + '<span class="chip" onclick="askAiExample(this)">行列式怎么算？</span>'
+    + '<span class="chip" onclick="askAiExample(this)">向量组线性相关怎么判断？</span>'
+    + '</div></div>'
+    + '<div class="card"><h2>模型的回答</h2><div class="ai-answer" id="ai-answer">还没有回答。先在上面输入问题，再点「问模型」。</div></div>'
+    + '<div class="card" id="ai-history">' + aiHistoryInner(loadAiHistory()) + '</div>';
+  document.getElementById("main").innerHTML = html;
+}
+function aiHistoryInner(hist) {
+  var html = '<h2>问过的记录</h2>';
+  if (!hist.length) { html += '<p class="muted">还没有问过，问一次就会记在这里，刷新不丢。</p>'; }
+  else {
+    hist.forEach(function (h) {
+      html += '<div class="ai-qa"><div class="q">问：' + esc(h.q) + (h.img ? '（带图）' : '') + '</div><div class="a">' + esc(h.a) + '</div><p class="muted">' + esc(h.date || "") + '</p></div>';
+    });
+    html += '<button class="btn ghost small" onclick="clearAiHistory()">清空记录</button>';
+  }
+  return html;
+}
+function askAiExample(el) { document.getElementById("ai-q").value = el.textContent; askAI(); }
+function clearAiBox() {
+  aiRemoveImage();
+  document.getElementById("ai-q").value = "";
+  document.getElementById("ai-answer").textContent = "还没有回答。先在上面输入问题，再点「问模型」。";
+  document.getElementById("ai-status").textContent = "";
+}
+function clearAiHistory() { saveAiHistory([]); document.getElementById("ai-history").innerHTML = aiHistoryInner([]); }
+/* ---- 图片：粘贴 / 上传后压到最长边 1024 再发 ---- */
+function aiPaste(e) {
+  var items = (e.clipboardData || window.clipboardData || {}).items;
+  if (!items) return;
+  for (var i = 0; i < items.length; i++) {
+    if (items[i].type && items[i].type.indexOf("image") === 0) {
+      e.preventDefault();
+      aiReadImageFile(items[i].getAsFile());
+      return;
+    }
+  }
+}
+function aiFileChanged(input) {
+  if (input.files && input.files[0]) aiReadImageFile(input.files[0]);
+  input.value = "";
+}
+function aiReadImageFile(file) {
+  if (!file) return;
+  var r = new FileReader();
+  r.onload = function () {
+    aiCompressImage(r.result, function (dataUrl) {
+      aiImageData = dataUrl;
+      var pv = document.getElementById("ai-preview");
+      if (pv) { pv.src = dataUrl; pv.style.display = ""; }
+      var rm = document.getElementById("ai-remove-img");
+      if (rm) rm.style.display = "";
+    });
+  };
+  r.readAsDataURL(file);
+}
+function aiCompressImage(dataUrl, cb) {
+  var img = new Image();
+  img.onload = function () {
+    var max = 1024, w = img.width, h = img.height;
+    if (w > max || h > max) { var s = Math.min(max / w, max / h); w = Math.round(w * s); h = Math.round(h * s); }
+    var cv = document.createElement("canvas");
+    cv.width = w; cv.height = h;
+    cv.getContext("2d").drawImage(img, 0, 0, w, h);
+    cb(cv.toDataURL("image/jpeg", 0.85));
+  };
+  img.src = dataUrl;
+}
+function aiRemoveImage() {
+  aiImageData = null;
+  var pv = document.getElementById("ai-preview");
+  if (pv) { pv.src = ""; pv.style.display = "none"; }
+  var rm = document.getElementById("ai-remove-img");
+  if (rm) rm.style.display = "none";
+}
+async function askAI() {
+  var qEl = document.getElementById("ai-q");
+  var ansEl = document.getElementById("ai-answer");
+  var stEl = document.getElementById("ai-status");
+  var q = qEl ? qEl.value.trim() : "";
+  var hasImg = !!aiImageData;
+  if (!q && !hasImg) { if (stEl) stEl.textContent = "先输入问题，或贴一张图再问。"; return; }
+  var sendQ = q || "请看这张图，帮我检查一下，有问题就指出来，并告诉我怎么改。";
+  if (ansEl) ansEl.textContent = "正在问模型，等一下…";
+  if (stEl) stEl.textContent = "";
+  try {
+    var res = await fetch(AI_API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: buildAiQuestion(sendQ), image: aiImageData || "" }) });
+    var data = await res.json();
+    if (data.error) throw new Error(data.error);
+    var a = data.answer || "模型没有返回答案。";
+    if (ansEl) ansEl.textContent = a;
+    var hist = loadAiHistory();
+    hist.unshift({ q: sendQ, a: a, img: hasImg, date: new Date().toLocaleString("zh-CN") });
+    saveAiHistory(hist);
+    var hEl = document.getElementById("ai-history");
+    if (hEl) hEl.innerHTML = aiHistoryInner(loadAiHistory());
+    aiRemoveImage(); /* 图片只跟着这一次问题走，问完就清掉 */
+  } catch (e) {
+    if (ansEl) ansEl.textContent = "连不上后端。先检查这 3 件：\n1. 后端窗口还开着吗？运行 python app.py 的那个 cmd 窗口不能关。\n2. 这个页面要在开着后端的同一台电脑上打开。\n3. 后端启动时有没有显示 Running on http://127.0.0.1:5000？";
+    if (stEl) stEl.textContent = "没连上。";
+  }
 }
 function updateMistakeCount() { var el = document.getElementById("mistakeCount"); if (el) { var n = getMistakes().filter(function (m) { return !m.mastered; }).length; el.textContent = n ? "(" + n + ")" : ""; } }
 function toggleAns(id) { var el = document.getElementById(id); if (el) el.classList.toggle("hidden"); }
