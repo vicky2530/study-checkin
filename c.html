@@ -141,6 +141,57 @@ function loadMistakes() {
   return seed;
 }
 function saveMistakes(list) { localStorage.setItem(MISTAKES_KEY, JSON.stringify(list)); }
+
+/* ---------- 错题库同步数据库（后端只当镜像；没开后端时页面照常） ---------- */
+function mapDbMistake(row) {
+  return {
+    id: "db-" + row.id,
+    title: row.question, topic: row.subject,
+    date: "", status: "待复习",
+    error: row.reason, understanding: "", detail: row.reason,
+    myCode: row.wrong_answer, correctCode: row.correct_answer
+  };
+}
+function mergeDbMistakes(list, rows) {
+  var added = 0;
+  (rows || []).forEach(function (row) {
+    var dup = list.some(function (m) {
+      return (m.dbId != null && m.dbId === row.id) ||
+        (m.title === row.question && m.myCode === row.wrong_answer);
+    });
+    if (!dup) { list.unshift(mapDbMistake(row)); added++; }
+  });
+  return added;
+}
+function buildMistakePostBody(m) {
+  return { subject: m.topic, question: m.title, wrong_answer: m.myCode, correct_answer: m.correctCode, reason: m.error };
+}
+async function syncMistakesFromDB() {
+  try {
+    var res = await fetch(MISTAKES_API);
+    var data = await res.json();
+    if (!data || !data.mistakes) return;
+    var list = loadMistakes();
+    if (mergeDbMistakes(list, data.mistakes) > 0) {
+      saveMistakes(list);
+      var view = document.getElementById("view-errors");
+      if (view && view.style.display !== "none") renderMistakes();
+    }
+  } catch (e) { /* 后端没开 / 网络不通：不同步，页面照常用本地错题 */ }
+}
+async function postMistakeToDB(m) {
+  try {
+    var res = await fetch(MISTAKES_API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(buildMistakePostBody(m)) });
+    var data = await res.json();
+    if (data && data.ok && data.id != null) {
+      var list = loadMistakes();
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === m.id) { list[i].dbId = data.id; break; }
+      }
+      saveMistakes(list);
+    }
+  } catch (e) { /* 后端没开：不同步，本地已保存，不影响 */ }
+}
 function levelBadge(level) {
   var cls = level === "基础" ? "basic" : level === "进阶" ? "mid" : "hard";
   return '<span class="badge ' + cls + '">' + esc(level) + '</span>';
@@ -163,7 +214,7 @@ function switchTab(tab) {
   });
   if (tab === "map") renderMap();
   if (tab === "bank") renderBank();
-  if (tab === "errors") renderMistakes();
+  if (tab === "errors") { renderMistakes(); syncMistakesFromDB(); }
   if (tab === "prompt") renderPrompt();
   if (tab === "cheat") renderCheat();
   if (tab === "ai") renderAI();
@@ -501,15 +552,17 @@ function saveMistakeForm() {
     return;
   }
   var list = loadMistakes();
-  list.unshift({
+  var newItem = {
     id: "user-" + Date.now(),
     title: title, topic: topic || "手动添加",
     date: new Date().toISOString().slice(0, 10),
     status: "待复习",
     error: error, understanding: understanding, detail: detail,
     myCode: myCode, correctCode: correctCode
-  });
+  };
+  list.unshift(newItem);
   saveMistakes(list);
+  postMistakeToDB(newItem); /* 顺手同步一份进数据库；失败也不影响本地保存 */
   closeModal();
   switchTab("errors");
 }
@@ -616,6 +669,7 @@ function renderCheat() {
 
 /* ---------- 问 AI：调本机后端（Flask /api/chat） ---------- */
 var AI_API = "http://127.0.0.1:5000/api/chat";
+var MISTAKES_API = "http://127.0.0.1:5000/api/mistakes";
 var AI_HISTORY_KEY = "c-ai-history";
 var aiImageData = null; /* 当前贴上/上传的图片（base64），问完一次就清掉 */
 var AI_TEACHER_PREFIX = "你是一位耐心细致的C语言老师，正在教一个零基础的大一新生。回答要简单直接、少用术语，概念先讲清楚再给代码，代码尽量短，能举小例子就举小例子。只回答C语言相关的问题。问题：";
@@ -1239,6 +1293,7 @@ function dashboardHtml(prog) {
 
 /* ---------- 初始化 ---------- */
 renderMap();
+syncMistakesFromDB(); /* 开着后端时把数据库里的错题合并进来；没开也无影响 */
 </script>
 </body>
 </html>
