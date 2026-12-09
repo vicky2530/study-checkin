@@ -146,6 +146,7 @@ function saveMistakes(list) { localStorage.setItem(MISTAKES_KEY, JSON.stringify(
 function mapDbMistake(row) {
   return {
     id: "db-" + row.id,
+    dbId: row.id,
     title: row.question, topic: row.subject,
     date: "", status: "待复习",
     error: row.reason, understanding: "", detail: row.reason,
@@ -177,9 +178,16 @@ async function syncMistakesFromDB() {
       var view = document.getElementById("view-errors");
       if (view && view.style.display !== "none") renderMistakes();
     }
+    /* 把之前后端没开时只存了本地的错题补传进数据库（内置 err1-7 不传） */
+    loadMistakes().forEach(function (m) {
+      if (m.dbId == null && (String(m.id).indexOf("user-") === 0 || String(m.id).indexOf("exam-") === 0)) postMistakeToDB(m);
+    });
   } catch (e) { /* 后端没开 / 网络不通：不同步，页面照常用本地错题 */ }
 }
+var postingIds = {};
 async function postMistakeToDB(m) {
+  if (postingIds[m.id]) return; /* 正在传同一道：不重复传 */
+  postingIds[m.id] = true;
   try {
     var res = await fetch(MISTAKES_API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(buildMistakePostBody(m)) });
     var data = await res.json();
@@ -191,6 +199,27 @@ async function postMistakeToDB(m) {
       saveMistakes(list);
     }
   } catch (e) { /* 后端没开：不同步，本地已保存，不影响 */ }
+  delete postingIds[m.id];
+}
+async function updateMistakeInDB(m) {
+  if (m.dbId == null) return;
+  try {
+    await fetch(MISTAKES_API + "/" + m.dbId, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(buildMistakePostBody(m)) });
+  } catch (e) { /* 后端没开：本地已改，数据库里还是旧的；不弹窗 */ }
+}
+async function deleteMistakeFromDB(dbId) {
+  if (dbId == null) return;
+  try {
+    await fetch(MISTAKES_API + "/" + dbId, { method: "DELETE" });
+  } catch (e) { /* 后端没开：本地已删，数据库里那行还在，下次同步会回来，属已知限制 */ }
+}
+function removeMistakeById(mid) {
+  var list = loadMistakes();
+  var target = null;
+  list.forEach(function (m) { if (m.id === mid) target = m; });
+  if (!target) return;
+  saveMistakes(list.filter(function (m) { return m.id !== mid; }));
+  if (target.dbId != null) deleteMistakeFromDB(target.dbId);
 }
 function levelBadge(level) {
   var cls = level === "基础" ? "basic" : level === "进阶" ? "mid" : "hard";
@@ -466,6 +495,7 @@ function renderMistakes() {
     html += '<h3>自己初次写的代码</h3><pre>' + esc(m.myCode) + "</pre>";
     html += '<h3>完全正确的代码</h3><pre>' + esc(m.correctCode) + "</pre>";
     html += '<button class="btn ghost small" onclick="markMastered(\'' + m.id + '\')">标为已掌握</button>';
+    html += '<button class="btn ghost small" onclick="editMistake(\'' + m.id + '\')">编辑</button>';
     html += '<button class="btn danger small" onclick="deleteMistake(\'' + m.id + '\')">删除</button>';
     html += "</div></div>";
   });
@@ -495,6 +525,7 @@ function reviewHtml(list) {
       html += '<h3>自己初次写的代码</h3><pre>' + esc(m.myCode) + "</pre>";
       html += '<h3>完全正确的代码</h3><pre>' + esc(m.correctCode) + "</pre>";
       html += '<button class="btn ghost small" onclick="markMastered(\'' + m.id + '\')">标为已掌握</button>';
+      html += '<button class="btn ghost small" onclick="editMistake(\'' + m.id + '\')">编辑</button>';
       html += '<button class="btn danger small" onclick="deleteMistake(\'' + m.id + '\')">删除</button>';
       html += "</div></div>";
     });
@@ -514,13 +545,20 @@ function markMastered(id) {
 }
 function deleteMistake(id) {
   if (!confirm("确定删除这道错题吗？")) return;
-  var list = loadMistakes().filter(function (m) { return m.id !== id; });
-  saveMistakes(list);
+  removeMistakeById(id);
   renderMistakes();
 }
-function openMistakeModal(prefill) {
+var editingMistakeId = null;
+function editMistake(id) {
+  var list = loadMistakes();
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].id === id) { openMistakeModal(list[i], id); return; }
+  }
+}
+function openMistakeModal(prefill, editId) {
+  editingMistakeId = editId || null;
   var d = prefill || { title: "", topic: "", error: "", understanding: "", detail: "", myCode: "", correctCode: "" };
-  var html = "<h2>" + (prefill ? "记入错题库" : "手动添加错题") + "</h2>"
+  var html = "<h2>" + (editId ? "编辑错题" : (prefill ? "记入错题库" : "手动添加错题")) + "</h2>"
     + '<p class="muted">三项分析加两段代码都要填，缺一项不能保存。以后每道新错题都按这个格式记。</p>'
     + '<label>题目 <b>*</b></label><input type="text" id="mf-title" value="' + esc(d.title) + '">'
     + '<label>所属知识点</label><input type="text" id="mf-topic" value="' + esc(d.topic) + '" placeholder="如：循环">'
@@ -552,6 +590,23 @@ function saveMistakeForm() {
     return;
   }
   var list = loadMistakes();
+  if (editingMistakeId) {
+    /* 编辑已有错题：就地改，数据库里那行也跟着改（PUT）；没进过数据库的就 POST 一份 */
+    var old = null;
+    list.forEach(function (m) { if (m.id === editingMistakeId) old = m; });
+    if (old) {
+      old.title = title; old.topic = topic || "手动添加";
+      old.error = error; old.understanding = understanding; old.detail = detail;
+      old.myCode = myCode; old.correctCode = correctCode;
+      saveMistakes(list);
+      if (old.dbId != null) updateMistakeInDB(old);
+      else postMistakeToDB(old);
+    }
+    editingMistakeId = null;
+    closeModal();
+    switchTab("errors");
+    return;
+  }
   var newItem = {
     id: "user-" + Date.now(),
     title: title, topic: topic || "手动添加",
@@ -566,7 +621,7 @@ function saveMistakeForm() {
   closeModal();
   switchTab("errors");
 }
-function closeModal() { document.getElementById("modal-bg").classList.remove("open"); }
+function closeModal() { editingMistakeId = null; document.getElementById("modal-bg").classList.remove("open"); }
 document.getElementById("modal-bg").addEventListener("click", function (e) {
   if (e.target === this) closeModal();
 });
@@ -1032,13 +1087,52 @@ function examShowAnswer(i) {
   var j = document.getElementById("exam-judge-" + i);
   if (j) j.style.display = "";
 }
+/* 考试点“我做错了”自动记入错题库：题目和正确答案直接带过去，三项分析留空以后再补 */
+function buildExamMistake(q) {
+  var isTheory = q.kind === "theory";
+  return {
+    id: "exam-" + q.id + "-" + Date.now(),
+    examQId: q.id,
+    title: isTheory ? q.q : q.title,
+    topic: q.topicTitle || "C",
+    date: new Date().toISOString().slice(0, 10),
+    status: "待复习",
+    error: "测试中做错",
+    understanding: "",
+    detail: isTheory ? (q.s || "") : (q.analysis || ""),
+    myCode: "（自判做错，未记录自己的答案）",
+    correctCode: isTheory ? q.a : (q.answer || "")
+  };
+}
+function autoAddExamMistake(q) {
+  var list = loadMistakes();
+  var exists = list.some(function (m) { return m.examQId === q.id; });
+  if (exists) return null;
+  var item = buildExamMistake(q);
+  list.unshift(item);
+  saveMistakes(list);
+  postMistakeToDB(item); /* 顺手同步一份进数据库；失败也不影响本地保存 */
+  return item;
+}
 function examJudge(i, ok) {
   if (!examState) return;
   var q = examState.questions[i];
   examState.judgments[q.id] = ok;
+  if (!ok) {
+    var added = autoAddExamMistake(q);
+    if (added) {
+      if (!examState.autoAdded) examState.autoAdded = {};
+      examState.autoAdded[q.id] = added.id;
+    }
+  } else if (examState.autoAdded && examState.autoAdded[q.id]) {
+    /* 刚才点错了“我做错了”，现在改回“我做对了”：把本场刚自动记的那条撤掉 */
+    removeMistakeById(examState.autoAdded[q.id]);
+    delete examState.autoAdded[q.id];
+  }
   var mark = document.getElementById("exam-mark-" + i);
   if (mark) {
-    mark.textContent = ok ? "✓ 已判：做对了" : "✗ 已判：做错了";
+    var inLib = !ok && loadMistakes().some(function (m) { return m.examQId === q.id; });
+    mark.textContent = ok ? "✓ 已判：做对了" : ("✗ 已判：做错了" + (inLib ? " · 已记入错题库" : ""));
     mark.style.color = ok ? "var(--green)" : "var(--red)";
   }
   if (examState.kind === "full") saveFullProgress();
@@ -1063,7 +1157,8 @@ function restoreJudgedMarks() {
     var ok = examState.judgments[q.id] === true;
     var mark = document.getElementById("exam-mark-" + i);
     if (mark) {
-      mark.textContent = ok ? "✓ 已判：做对了" : "✗ 已判：做错了";
+      var inLib = !ok && loadMistakes().some(function (m) { return m.examQId === q.id; });
+      mark.textContent = ok ? "✓ 已判：做对了" : ("✗ 已判：做错了" + (inLib ? " · 已记入错题库" : ""));
       mark.style.color = ok ? "var(--green)" : "var(--red)";
     }
   });
@@ -1213,7 +1308,12 @@ function examResultHtml(st, res, auto, timeUsedSec) {
     } else {
       html += "<p><b>" + esc(q.title) + "</b></p><p>" + esc(q.statement) + "</p><h3>参考答案</h3><pre>" + esc(q.answer) + "</pre><h3>解析</h3><p>" + esc(q.analysis) + "</p>";
     }
-    if (!ok) html += '<button class="btn danger small" onclick="addExamMistake(' + i + ')">记入错题库</button>';
+    if (!ok) {
+      var inLib = loadMistakes().some(function (m) { return m.examQId === q.id; });
+      html += inLib
+        ? '<button class="btn small" onclick="goToMistakeByQ(\'' + q.id + '\')">已在错题库 ✓ 去看看</button>'
+        : '<button class="btn danger small" onclick="addExamMistake(' + i + ')">记入错题库</button>';
+    }
     html += "</div>";
   });
   return html;
@@ -1244,6 +1344,12 @@ function goToMistake(id) {
   switchTab("errors");
   var el = document.getElementById("mistake-" + id);
   if (el) { el.style.display = ""; el.scrollIntoView({ behavior: "smooth", block: "center" }); }
+}
+function goToMistakeByQ(qId) {
+  var list = loadMistakes();
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].examQId === qId) { goToMistake(list[i].id); return; }
+  }
 }
 function dashboardHtml(prog) {
   var agg = aggregateDashboard(loadQuizRecords(), loadFullRecords(), prog);
