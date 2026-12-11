@@ -1571,6 +1571,74 @@ function renderMock() {
 }
 
 /* ============ 错题库 ============ */
+/* ---------- 错题库同步数据库（后端只当镜像；没开后端时页面照常） ---------- */
+var MISTAKES_API = "http://127.0.0.1:5000/api/mistakes";
+var MISTAKE_SUBJECT = "英语"; /* 发到数据库的科目名；同步时只收这个科目的行 */
+function mapDbMistake(row) {
+  return {
+    id: "db-" + row.id, dbId: row.id, module: "",
+    title: row.question, question: row.question,
+    myAnswer: row.wrong_answer, correctAnswer: row.correct_answer,
+    errorItself: row.reason, notUnderstood: "", analysis: "",
+    mastered: false, createdAt: ""
+  };
+}
+function mergeDbMistakes(list, rows) {
+  var added = 0;
+  (rows || []).forEach(function (row) {
+    if (row.subject !== MISTAKE_SUBJECT) return; /* 其他科目的错题：跳过 */
+    var dup = list.some(function (m) {
+      return (m.dbId != null && m.dbId === row.id) ||
+        (m.question === row.question && m.myAnswer === row.wrong_answer);
+    });
+    if (!dup) { list.unshift(mapDbMistake(row)); added++; }
+  });
+  return added;
+}
+function buildMistakePostBody(m) {
+  return { subject: MISTAKE_SUBJECT, question: m.question, wrong_answer: m.myAnswer || "", correct_answer: m.correctAnswer || "", reason: m.errorItself || "" };
+}
+async function syncMistakesFromDB() {
+  try {
+    var res = await fetch(MISTAKES_API);
+    var data = await res.json();
+    if (!data || !data.mistakes) return;
+    var list = getMistakes();
+    if (mergeDbMistakes(list, data.mistakes) > 0) {
+      saveJSON(KEY_MISTAKES, list);
+      updateMisCount();
+      var view = $("view-mistakes");
+      if (view && view.style.display !== "none") renderMistakes();
+    }
+    /* 把之前后端没开时只存了本地的错题补传进数据库 */
+    getMistakes().forEach(function (m) {
+      if (m.dbId == null) postMistakeToDB(m);
+    });
+  } catch (e) { /* 后端没开 / 网络不通：不同步，页面照常用本地错题 */ }
+}
+var postingIds = {};
+async function postMistakeToDB(m) {
+  if (postingIds[m.id]) return; /* 正在传同一道：不重复传 */
+  postingIds[m.id] = true;
+  try {
+    var res = await fetch(MISTAKES_API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(buildMistakePostBody(m)) });
+    var data = await res.json();
+    if (data && data.ok && data.id != null) {
+      var list = getMistakes();
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === m.id) { list[i].dbId = data.id; break; }
+      }
+      saveJSON(KEY_MISTAKES, list);
+    }
+  } catch (e) { /* 后端没开：不同步，本地已保存，不影响 */ }
+  delete postingIds[m.id];
+}
+async function deleteMistakeFromDB(dbId) {
+  if (dbId == null) return;
+  try {
+    await fetch(MISTAKES_API + "/" + dbId, { method: "DELETE" });
+  } catch (e) { /* 后端没开：本地已删，数据库里那行还在，下次同步会回来，属已知限制 */ }
+}
 function getMistakes() { return loadJSON(KEY_MISTAKES, []); }
 function addMistake(m) {
   var list = getMistakes();
@@ -1580,6 +1648,7 @@ function addMistake(m) {
   list.unshift(m);
   saveJSON(KEY_MISTAKES, list);
   updateMisCount();
+  postMistakeToDB(m); /* 顺手同步一份进数据库；失败也不影响本地保存 */
   return m;
 }
 function setMistakeMastered(id, mastered) {
@@ -1589,7 +1658,11 @@ function setMistakeMastered(id, mastered) {
   updateMisCount();
 }
 function deleteMistake(id) {
-  saveJSON(KEY_MISTAKES, getMistakes().filter(function (x) { return x.id !== id; }));
+  var list = getMistakes();
+  var target = null;
+  list.forEach(function (x) { if (x.id === id) target = x; });
+  saveJSON(KEY_MISTAKES, list.filter(function (x) { return x.id !== id; }));
+  if (target && target.dbId != null) deleteMistakeFromDB(target.dbId);
   updateMisCount();
 }
 function updateMisCount() {
@@ -1757,7 +1830,7 @@ function switchTab(t) {
   if (t === "practice") renderPractice();
   if (t === "dashboard") renderDashboard();
   if (t === "mock") renderMock();
-  if (t === "mistakes") renderMistakes();
+  if (t === "mistakes") { renderMistakes(); syncMistakesFromDB(); }
   if (t === "prompt") renderPrompt();
   if (t === "ai") renderAI();
 }
@@ -4038,7 +4111,7 @@ function renderMistakes() {
   if (!list.length) html += '<p class="muted">错题库是空的。做题错了点“加入错题库”，或在下面手动添加。</p>';
   list.forEach(function (x) {
     var mname = (moduleById(x.module) || {}).name || x.module;
-    html += '<div class="card"><h3>' + esc(x.title || "") + ' <span class="badge topic">' + esc(mname) + "</span>" + (x.mastered ? ' <span class="done-mark">已掌握</span>' : "") + "</h3>";
+    html += '<div class="card"><h3>' + esc(x.title || "") + (mname ? ' <span class="badge topic">' + esc(mname) + "</span>" : "") + (x.mastered ? ' <span class="done-mark">已掌握</span>' : "") + "</h3>";
     if (x.question) html += "<p><b>题面：</b>" + esc(x.question) + "</p>";
     html += '<div class="my-ans"><b>我的答案：</b>' + esc(x.myAnswer || "") + '</div><div class="right-ans"><b>正确答案：</b>' + esc(x.correctAnswer || "") + "</div>";
     html += "<p><b>错误本身：</b>" + esc(x.errorItself || "") + "</p>";
@@ -4121,6 +4194,7 @@ function dataReady() {
 }
 window.addEventListener("load", function () {
   updateMisCount();
+  syncMistakesFromDB(); /* 开着后端时把数据库里的错题合并进来；没开也无影响 */
   if (!dataReady()) {
     $("view-learn").innerHTML = '<div class="card"><h2>数据文件未加载完全</h2><p>请确认 eng-words.js、eng-listening-*.js、eng-listening-news-*.js、eng-listening-passage-*.js、eng-dict.js、eng-reading-*.js、eng-cloze-*.js、eng-matching-*.js、eng-lessons.js 与 english.html 在同一目录下。</p></div>';
   }
