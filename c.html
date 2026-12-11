@@ -153,9 +153,12 @@ function mapDbMistake(row) {
     myCode: row.wrong_answer, correctCode: row.correct_answer
   };
 }
+/* 其他科目的固定 subject：高数/线代/英语三页发错题时 subject 就写这个；C 页同步时跳过这些行 */
+var OTHER_SUBJECTS = ["高数", "线代", "英语"];
 function mergeDbMistakes(list, rows) {
   var added = 0;
   (rows || []).forEach(function (row) {
+    if (OTHER_SUBJECTS.indexOf(row.subject) !== -1) return; /* 其他科目的错题：跳过 */
     var dup = list.some(function (m) {
       return (m.dbId != null && m.dbId === row.id) ||
         (m.title === row.question && m.myCode === row.wrong_answer);
