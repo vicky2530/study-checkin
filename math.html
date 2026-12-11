@@ -127,7 +127,7 @@ function showTab(t) {
   else if (t === "chapters") renderChapters();
   else if (t === "practice") renderPractice();
   else if (t === "formulas") renderFormulas();
-  else if (t === "mistakes") renderMistakes();
+  else if (t === "mistakes") { renderMistakes(); syncMistakesFromDB(); }
   else if (t === "fulltest") renderFullHome();
   else if (t === "progress") renderProgress();
   else if (t === "ai") renderAI();
@@ -437,13 +437,88 @@ function renderFormulaList() {
   var el = document.getElementById("fList"); if (el) { el.innerHTML = html; renderMath(); }
 }
 /* ============ 错题库 ============ */
+/* ---------- 错题库同步数据库（后端只当镜像；没开后端时页面照常） ---------- */
+var MISTAKES_API = "http://127.0.0.1:5000/api/mistakes";
+var MISTAKE_SUBJECT = "高数"; /* 发到数据库的科目名；同步时只收这个科目的行 */
+function mapDbMistake(row) {
+  return {
+    id: "db-" + row.id, dbId: row.id, qid: null, ch: "",
+    q: row.question, answer: row.correct_answer, explain: "",
+    myAnswer: row.wrong_answer, reasons: [], note: row.reason, redo: "",
+    mastered: false, createdAt: ""
+  };
+}
+function mergeDbMistakes(list, rows) {
+  var added = 0;
+  (rows || []).forEach(function (row) {
+    if (row.subject !== MISTAKE_SUBJECT) return; /* 其他科目的错题：跳过 */
+    var dup = list.some(function (m) {
+      return (m.dbId != null && m.dbId === row.id) ||
+        (m.q === row.question && m.myAnswer === row.wrong_answer);
+    });
+    if (!dup) { list.unshift(mapDbMistake(row)); added++; }
+  });
+  return added;
+}
+function buildMistakePostBody(m) {
+  var reason = [m.note, (m.reasons || []).join("、")].filter(function (s) { return s; }).join("；");
+  return { subject: MISTAKE_SUBJECT, question: m.q, wrong_answer: m.myAnswer || "", correct_answer: m.answer || "", reason: reason };
+}
+async function syncMistakesFromDB() {
+  try {
+    var res = await fetch(MISTAKES_API);
+    var data = await res.json();
+    if (!data || !data.mistakes) return;
+    var list = getMistakes();
+    if (mergeDbMistakes(list, data.mistakes) > 0) {
+      storeSet("math-mistakes", list);
+      updateMistakeCount();
+      if (curTab === "mistakes") renderMistakes();
+    }
+    /* 把之前后端没开时只存了本地的错题补传进数据库 */
+    getMistakes().forEach(function (m) {
+      if (m.dbId == null && String(m.id).indexOf("m-") === 0) postMistakeToDB(m);
+    });
+  } catch (e) { /* 后端没开 / 网络不通：不同步，页面照常用本地错题 */ }
+}
+var postingIds = {};
+async function postMistakeToDB(m) {
+  if (postingIds[m.id]) return; /* 正在传同一道：不重复传 */
+  postingIds[m.id] = true;
+  try {
+    var res = await fetch(MISTAKES_API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(buildMistakePostBody(m)) });
+    var data = await res.json();
+    if (data && data.ok && data.id != null) {
+      var list = getMistakes();
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === m.id) { list[i].dbId = data.id; break; }
+      }
+      storeSet("math-mistakes", list);
+    }
+  } catch (e) { /* 后端没开：不同步，本地已保存，不影响 */ }
+  delete postingIds[m.id];
+}
+async function updateMistakeInDB(m) {
+  if (m.dbId == null) return;
+  try {
+    await fetch(MISTAKES_API + "/" + m.dbId, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(buildMistakePostBody(m)) });
+  } catch (e) { /* 后端没开：本地已改，数据库里还是旧的；不弹窗 */ }
+}
+async function deleteMistakeFromDB(dbId) {
+  if (dbId == null) return;
+  try {
+    await fetch(MISTAKES_API + "/" + dbId, { method: "DELETE" });
+  } catch (e) { /* 后端没开：本地已删，数据库里那行还在，下次同步会回来，属已知限制 */ }
+}
 var REASONS = ["公式记错", "计算失误", "概念没理解"];
 function addMistake(qid) {
   var x = findExercise(qid); if (!x) return;
   var list = getMistakes();
   if (list.some(function (m) { return m.qid === qid; })) { alert("这道题已在错题库里。"); return; }
-  list.unshift({ id: "m-" + Date.now(), qid: qid, ch: x.ch.num, q: x.ex.q, answer: x.ex.a, explain: x.ex.s, myAnswer: "", reasons: [], note: "", redo: "", mastered: false, createdAt: new Date().toISOString().slice(0, 10) });
+  var item = { id: "m-" + Date.now(), qid: qid, ch: x.ch.num, q: x.ex.q, answer: x.ex.a, explain: x.ex.s, myAnswer: "", reasons: [], note: "", redo: "", mastered: false, createdAt: new Date().toISOString().slice(0, 10) };
+  list.unshift(item);
   storeSet("math-mistakes", list); updateMistakeCount();
+  postMistakeToDB(item); /* 顺手同步一份进数据库；失败也不影响本地保存 */
   var btns = document.querySelectorAll("button"); // 提示已加入
   alert("已加入错题库。");
 }
@@ -452,7 +527,7 @@ function renderMistakes() {
   var html = '<div class="card"><h2>错题库</h2><p class="muted">共 ' + list.length + ' 道错题，其中 ' + list.filter(function (m) { return !m.mastered; }).length + ' 道未掌握。错题每周检错一次，连续 2 周，之后隔一个月再检错一次；检错时再答错则重新开始两周周期。</p></div>';
   if (!list.length) html += '<div class="card"><p class="muted">错题库还是空的。做练习时点“加入错题库”就能把错题记进来。</p></div>';
   list.forEach(function (m) {
-    html += '<div class="card" id="mistake-' + m.id + '"><p><span class="badge ch">第' + m.ch + '章</span>' + esc(m.q) + ' <span class="muted">' + esc(m.createdAt) + '</span></p>'
+    html += '<div class="card" id="mistake-' + m.id + '"><p>' + (m.ch ? '<span class="badge ch">第' + m.ch + '章</span>' : '') + esc(m.q) + ' <span class="muted">' + esc(m.createdAt) + '</span></p>'
       + '<div class="mistake-top"><b>我的错答：</b><textarea id="my-' + m.id + '" onchange="updateMistakeField(\'' + m.id + '\',\'myAnswer\',this.value)" placeholder="写下你当时错的答案/做法">' + esc(m.myAnswer || "") + '</textarea>'
       + '<p><b>错因（可多选）：</b></p><div class="row">'
       + REASONS.map(function (r) { return '<button class="btn small reason-btn' + (m.reasons.indexOf(r) !== -1 ? ' on' : '') + '" onclick="toggleReason(\'' + m.id + '\',\'' + r + '\')">' + r + '</button>'; }).join("")
@@ -465,10 +540,10 @@ function renderMistakes() {
   });
   document.getElementById("main").innerHTML = html; renderMath();
 }
-function updateMistakeField(id, field, val) { var list = getMistakes(); list.forEach(function (m) { if (m.id === id) m[field] = val; }); storeSet("math-mistakes", list); }
-function toggleReason(id, r) { var list = getMistakes(); list.forEach(function (m) { if (m.id === id) { var i = m.reasons.indexOf(r); if (i === -1) m.reasons.push(r); else m.reasons.splice(i, 1); } }); storeSet("math-mistakes", list); renderMistakes(); }
+function updateMistakeField(id, field, val) { var list = getMistakes(); var target = null; list.forEach(function (m) { if (m.id === id) { m[field] = val; target = m; } }); storeSet("math-mistakes", list); if (target && target.dbId != null && (field === "myAnswer" || field === "note")) updateMistakeInDB(target); /* 错答/备注改了，数据库里那行也跟着改（PUT）；留白重做只存本地 */ }
+function toggleReason(id, r) { var list = getMistakes(); var target = null; list.forEach(function (m) { if (m.id === id) { target = m; var i = m.reasons.indexOf(r); if (i === -1) m.reasons.push(r); else m.reasons.splice(i, 1); } }); storeSet("math-mistakes", list); if (target && target.dbId != null) updateMistakeInDB(target); renderMistakes(); }
 function toggleMastered(id) { var list = getMistakes(); list.forEach(function (m) { if (m.id === id) m.mastered = !m.mastered; }); storeSet("math-mistakes", list); renderMistakes(); updateMistakeCount(); }
-function deleteMistake(id) { storeSet("math-mistakes", getMistakes().filter(function (m) { return m.id !== id; })); renderMistakes(); updateMistakeCount(); }
+function deleteMistake(id) { var list = getMistakes(); var target = null; list.forEach(function (m) { if (m.id === id) target = m; }); storeSet("math-mistakes", list.filter(function (m) { return m.id !== id; })); if (target && target.dbId != null) deleteMistakeFromDB(target.dbId); renderMistakes(); updateMistakeCount(); }
 /* ============ 进度统计 ============ */
 function getFullRecords() { return storeGet("math-full-records", []); }
 function fullDashStats() {
@@ -886,6 +961,7 @@ function submitFull(auto) {
 }
 /* ============ 启动 ============ */
 showTab("home");
+syncMistakesFromDB(); /* 开着后端时把数据库里的错题合并进来；没开也无影响 */
 </script>
 </body>
 </html>
