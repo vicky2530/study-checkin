@@ -45,6 +45,8 @@
   .btn.ghost:hover { background: var(--primary-light); }
   .btn.danger { background: #fff; color: var(--red); border-color: var(--red); }
   .btn.small { padding: 5px 10px; font-size: 13px; }
+  .btn:disabled { cursor: default; opacity: 0.45; }
+  .btn:disabled:hover { background: #fff; }
   pre { background: #2e3245; color: #e8eaf6; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.5; margin: 8px 0; white-space: pre-wrap; word-break: break-word; }
   pre.light { background: #f0f1f8; color: #2e3245; border: 1px solid var(--border); }
   textarea { width: 100%; min-height: 110px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; font-family: monospace; font-size: 13px; resize: vertical; }
@@ -1581,7 +1583,7 @@ window.C_THEORY = {
   loadTheoryProgress: loadTheoryProgress
 };
 
-var theoryState = null; /* {topicId, moduleTitle, topicTitle, questions, index, chosen[], answeredCurrent} */
+var theoryState = null; /* {topicId, moduleTitle, topicTitle, questions, index, chosen[], answeredCurrent, autoAdded{}} */
 function renderTheory() {
   theoryState = null;
   var progress = loadTheoryProgress();
@@ -1620,7 +1622,8 @@ function startTheory(topicId) {
     questions: c.questions,
     index: 0,
     chosen: c.questions.map(function () { return -1; }),
-    answeredCurrent: false
+    answeredCurrent: false,
+    autoAdded: {}
   };
   renderTheoryQuestion();
 }
@@ -1629,7 +1632,7 @@ function renderTheoryQuestion() {
   var st = theoryState;
   var q = st.questions[st.index];
   var chosen = st.chosen[st.index];
-  var answered = st.answeredCurrent;
+  var answered = chosen !== -1;
   var isRight = answered && chosen === q.correct;
   var html = '<div class="card"><h2>' + esc(st.topicTitle) + '</h2>'
     + '<p class="muted">理论题第 ' + (st.index + 1) + " / " + st.questions.length + " 题 · 点一个选项作答</p>"
@@ -1640,7 +1643,7 @@ function renderTheoryQuestion() {
     var cls = "opt-btn";
     if (answered && i === q.correct) cls += " right";
     else if (answered && i === chosen) cls += " wrong";
-    html += '<button class="' + cls + '"' + (answered ? " disabled" : "") + ' onclick="answerTheory(' + i + ')">'
+    html += '<button class="' + cls + '"' + (st.answeredCurrent ? " disabled" : "") + ' onclick="answerTheory(' + i + ')">'
       + "ABCD"[i] + ". " + esc(opt) + "</button>";
   });
   if (answered) {
@@ -1648,9 +1651,14 @@ function renderTheoryQuestion() {
       + "<p><b>" + (isRight ? "✓ 答对了" : "✗ 答错了，正确答案是 " + "ABCD"[q.correct]) + "</b>"
       + (isRight ? "" : ' <span class="muted">已记入错题库</span>') + "</p>"
       + "<p>" + esc(q.s || "") + "</p></div>";
-    html += '<p style="margin-top:12px"><button class="btn" onclick="nextTheory()">'
-      + (st.index >= st.questions.length - 1 ? "查看得分" : "下一题") + "</button></p>";
   }
+  html += '<p style="margin-top:12px"><button class="btn ghost" onclick="prevTheory()"'
+    + (st.index <= 0 ? " disabled" : "") + '>上一题</button>';
+  if (answered) {
+    html += '<button class="btn" onclick="nextTheory()">'
+      + (st.index >= st.questions.length - 1 ? "查看得分" : "下一题") + "</button>";
+  }
+  html += "</p>";
   html += "</div>";
   document.getElementById("view-theory").innerHTML = html;
   if (window.scrollTo) window.scrollTo(0, 0);
@@ -1659,15 +1667,41 @@ function answerTheory(idx) {
   if (!theoryState || theoryState.answeredCurrent) return;
   var st = theoryState;
   var q = st.questions[st.index];
+  if (!st.autoAdded) st.autoAdded = {};
   st.chosen[st.index] = idx;
   st.answeredCurrent = true;
   var isRight = idx === q.correct;
   recordTheoryAnswer(q.id, idx, isRight);
-  if (!isRight) autoAddTheoryMistake(q, idx, st.topicTitle);
+  if (!isRight) {
+    var added = autoAddTheoryMistake(q, idx, st.topicTitle);
+    if (added) {
+      st.autoAdded[q.id] = added.id;
+    } else if (st.autoAdded[q.id]) {
+      /* 本组内改选另一个错误选项：不重复进库，只把已记那条的错答更新成最新选择 */
+      var list = loadMistakes();
+      var target = null;
+      list.forEach(function (m) { if (m.id === st.autoAdded[q.id]) target = m; });
+      if (target && target.myCode !== q.options[idx]) {
+        target.myCode = q.options[idx];
+        saveMistakes(list);
+        updateMistakeInDB(target);
+      }
+    }
+  } else if (st.autoAdded[q.id]) {
+    /* 回到上一题改对了：撤掉本组刚自动记入的那条；以前就在错题库里的不撤 */
+    removeMistakeById(st.autoAdded[q.id]);
+    delete st.autoAdded[q.id];
+  }
+  renderTheoryQuestion();
+}
+function prevTheory() {
+  if (!theoryState || theoryState.index <= 0) return;
+  theoryState.index--;
+  theoryState.answeredCurrent = false; /* 回看已答题时可重新作答 */
   renderTheoryQuestion();
 }
 function nextTheory() {
-  if (!theoryState) return;
+  if (!theoryState || theoryState.chosen[theoryState.index] === -1) return;
   if (theoryState.index >= theoryState.questions.length - 1) { renderTheoryScore(); return; }
   theoryState.index++;
   theoryState.answeredCurrent = false;
