@@ -85,10 +85,20 @@
   .ai-qa .q { font-weight: bold; }
   .ai-qa .a { white-space: pre-wrap; word-break: break-word; margin-top: 4px; }
   details summary { cursor: pointer; color: var(--primary); font-size: 14px; }
+  .theory-q { white-space: pre-wrap; word-break: break-word; font-size: 15px; }
+  .opt-btn { display: block; width: 100%; text-align: left; white-space: pre-wrap; word-break: break-word; padding: 12px 14px; margin: 8px 0; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--text); font-size: 14px; line-height: 1.6; cursor: pointer; }
+  .opt-btn:hover:not(:disabled) { border-color: var(--primary); background: var(--primary-light); }
+  .opt-btn:disabled { cursor: default; opacity: 0.75; }
+  .opt-btn.right { border-color: var(--green); background: #e3f2e9; color: var(--green); font-weight: bold; opacity: 1; }
+  .opt-btn.wrong { border-color: var(--red); background: #fbe7e7; color: var(--red); font-weight: bold; opacity: 1; }
+  .feedback { border-radius: 8px; padding: 12px; margin-top: 12px; }
+  .feedback.ok { background: #eef7f1; border: 1px solid #bfe0cd; }
+  .feedback.bad { background: #fdf1f1; border: 1px solid #f0c9c9; }
   @media (max-width: 600px) {
     header h1 { font-size: 19px; }
     .card { padding: 12px; }
     pre { font-size: 12px; }
+    nav.tabs button { font-size: 13px; padding: 12px 2px; }
   }
 </style>
 </head>
@@ -100,6 +110,7 @@
 <nav class="tabs">
   <button id="tab-map" class="active" onclick="switchTab('map')">模块地图</button>
   <button id="tab-bank" onclick="switchTab('bank')">练习题库</button>
+  <button id="tab-theory" onclick="switchTab('theory')">理论题</button>
   <button id="tab-errors" onclick="switchTab('errors')">错题库 <span id="err-count"></span></button>
   <button id="tab-prompt" onclick="switchTab('prompt')">提示词</button>
   <button id="tab-cheat" onclick="switchTab('cheat')">速查表</button>
@@ -108,6 +119,7 @@
 <main>
   <section id="view-map"></section>
   <section id="view-bank" style="display:none"></section>
+  <section id="view-theory" style="display:none"></section>
   <section id="view-errors" style="display:none"></section>
   <section id="view-prompt" style="display:none"></section>
   <section id="view-cheat" style="display:none"></section>
@@ -240,12 +252,13 @@ function findTopic(topicId) {
 function switchTab(tab) {
   /* 考试中途点页签 = 退出考试；全模块测试的进度已保存，可断点续做 */
   if (examState) { stopExamTimers(); if (examState.kind === "full") saveFullProgress(); examState = null; }
-  ["map", "bank", "errors", "prompt", "cheat", "ai"].forEach(function (t) {
+  ["map", "bank", "theory", "errors", "prompt", "cheat", "ai"].forEach(function (t) {
     document.getElementById("tab-" + t).classList.toggle("active", t === tab);
     document.getElementById("view-" + t).style.display = t === tab ? "" : "none";
   });
   if (tab === "map") renderMap();
   if (tab === "bank") renderBank();
+  if (tab === "theory") renderTheory();
   if (tab === "errors") { renderMistakes(); syncMistakesFromDB(); }
   if (tab === "prompt") renderPrompt();
   if (tab === "cheat") renderCheat();
@@ -1046,7 +1059,7 @@ function stopExamTimers() {
 }
 function showExamView(html) {
   stopExamTimers();
-  ["map", "bank", "errors", "prompt", "cheat"].forEach(function (t) {
+  ["map", "bank", "theory", "errors", "prompt", "cheat", "ai"].forEach(function (t) {
     document.getElementById("tab-" + t).classList.remove("active");
     document.getElementById("view-" + t).style.display = "none";
   });
@@ -1398,6 +1411,183 @@ function dashboardHtml(prog) {
   if (agg.overall.acc != null) html += "<p>总体正确率：<b>" + Math.round(agg.overall.acc * 100) + "%</b>（" + agg.overall.correct + "/" + agg.overall.total + "）</p>";
   html += "</div>";
   return html;
+}
+
+/* ---------- 理论题：按知识点刷选择题，答错自动进错题库 ---------- */
+var THEORY_KEY = "c-theory-progress";
+function loadTheoryProgress() { try { return JSON.parse(localStorage.getItem(THEORY_KEY)) || {}; } catch (e) { return {}; } }
+function saveTheoryProgress(p) { localStorage.setItem(THEORY_KEY, JSON.stringify(p)); }
+function recordTheoryAnswer(qid, chosen, correct) {
+  var p = loadTheoryProgress();
+  p[qid] = { chosen: chosen, correct: !!correct, date: new Date().toISOString().slice(0, 10) };
+  saveTheoryProgress(p);
+  return p;
+}
+function collectTopicTheory(topicId) {
+  var found = findTopic(topicId);
+  if (!found) return null;
+  return { module: found.module, topic: found.topic, questions: found.topic.theory || [] };
+}
+function theoryProgressFor(topicId, progress) {
+  var c = collectTopicTheory(topicId);
+  var total = c ? c.questions.length : 0, answered = 0, correct = 0;
+  if (c) c.questions.forEach(function (q) {
+    var r = (progress || {})[q.id];
+    if (r) { answered++; if (r.correct) correct++; }
+  });
+  return { answered: answered, correct: correct, total: total };
+}
+/* 理论题答错自动记入错题库：和考试自动记错题同一套逻辑（examQId 去重、同步数据库），
+   区别是错答记她选的选项、正确答案记正确选项 */
+function buildTheoryMistake(q, chosenIdx, topicTitle) {
+  return {
+    id: "exam-" + q.id + "-" + Date.now(),
+    examQId: q.id,
+    title: q.q,
+    topic: topicTitle || "C",
+    date: new Date().toISOString().slice(0, 10),
+    status: "待复习",
+    error: "理论题答错",
+    understanding: "",
+    detail: q.s || "",
+    myCode: q.options[chosenIdx],
+    correctCode: q.options[q.correct]
+  };
+}
+function autoAddTheoryMistake(q, chosenIdx, topicTitle) {
+  var list = loadMistakes();
+  var exists = list.some(function (m) { return m.examQId === q.id; });
+  if (exists) return null;
+  var item = buildTheoryMistake(q, chosenIdx, topicTitle);
+  list.unshift(item);
+  saveMistakes(list);
+  postMistakeToDB(item); /* 顺手同步一份进数据库；失败也不影响本地保存 */
+  return item;
+}
+window.C_THEORY = {
+  collectTopicTheory: collectTopicTheory, theoryProgressFor: theoryProgressFor,
+  buildTheoryMistake: buildTheoryMistake, recordTheoryAnswer: recordTheoryAnswer,
+  loadTheoryProgress: loadTheoryProgress
+};
+
+var theoryState = null; /* {topicId, moduleTitle, topicTitle, questions, index, chosen[], answeredCurrent} */
+function renderTheory() {
+  theoryState = null;
+  var progress = loadTheoryProgress();
+  var totalQ = 0, totalAnswered = 0, totalCorrect = 0;
+  DATA.modules.forEach(function (m) {
+    m.topics.forEach(function (t) {
+      var st = theoryProgressFor(t.id, progress);
+      totalQ += st.total; totalAnswered += st.answered; totalCorrect += st.correct;
+    });
+  });
+  var html = '<div class="card daily-card"><h2>理论题 · 选择题</h2>'
+    + '<p>每个知识点 10 道选择题，概念题和看代码选答案都有，总结这一节的知识点。不用敲代码，点选作答，立刻判对错；答错的自动进错题库。</p>'
+    + '<p class="muted">一共 ' + totalQ + ' 道，已答 ' + totalAnswered + ' 道，答对 ' + totalCorrect + ' 道。进度存在本机，刷新不丢。</p></div>';
+  DATA.modules.forEach(function (m) {
+    html += '<div class="card"><h2>' + esc(m.num) + " " + esc(m.title) + "</h2>";
+    m.topics.forEach(function (t) {
+      var st = theoryProgressFor(t.id, progress);
+      var pct = st.total ? Math.round(st.answered / st.total * 100) : 0;
+      var btnText = st.answered === 0 ? "开始答题" : (st.answered >= st.total ? "再答一遍" : "继续答题");
+      html += '<div class="card" style="background:#fafbff"><b>' + esc(t.title) + '</b> <span class="badge basic">理论</span>'
+        + '<span class="muted">' + st.total + ' 道 · 已答 ' + st.answered + ' · 答对 ' + st.correct + "</span>"
+        + '<div class="pbar"><i style="width:' + pct + '%"></i></div>'
+        + '<button class="btn small" onclick="startTheory(\'' + t.id + '\')">' + btnText + "</button></div>";
+    });
+    html += "</div>";
+  });
+  document.getElementById("view-theory").innerHTML = html;
+}
+function startTheory(topicId) {
+  var c = collectTopicTheory(topicId);
+  if (!c || !c.questions.length) return;
+  theoryState = {
+    topicId: topicId,
+    moduleTitle: c.module.title,
+    topicTitle: c.module.title + " · " + c.topic.title,
+    questions: c.questions,
+    index: 0,
+    chosen: c.questions.map(function () { return -1; }),
+    answeredCurrent: false
+  };
+  renderTheoryQuestion();
+}
+function renderTheoryQuestion() {
+  if (!theoryState) return;
+  var st = theoryState;
+  var q = st.questions[st.index];
+  var chosen = st.chosen[st.index];
+  var answered = st.answeredCurrent;
+  var isRight = answered && chosen === q.correct;
+  var html = '<div class="card"><h2>' + esc(st.topicTitle) + '</h2>'
+    + '<p class="muted">理论题第 ' + (st.index + 1) + " / " + st.questions.length + " 题 · 点一个选项作答</p>"
+    + '<button class="btn ghost small" onclick="renderTheory()">← 返回理论题列表</button></div>';
+  html += '<div class="card"><p><b>第 ' + (st.index + 1) + ' 题</b> <span class="badge topic">' + esc(st.topicTitle) + '</span> <span class="badge basic">理论</span></p>'
+    + '<p class="theory-q">' + esc(q.q) + "</p>";
+  q.options.forEach(function (opt, i) {
+    var cls = "opt-btn";
+    if (answered && i === q.correct) cls += " right";
+    else if (answered && i === chosen) cls += " wrong";
+    html += '<button class="' + cls + '"' + (answered ? " disabled" : "") + ' onclick="answerTheory(' + i + ')">'
+      + "ABCD"[i] + ". " + esc(opt) + "</button>";
+  });
+  if (answered) {
+    html += '<div class="feedback ' + (isRight ? "ok" : "bad") + '">'
+      + "<p><b>" + (isRight ? "✓ 答对了" : "✗ 答错了，正确答案是 " + "ABCD"[q.correct]) + "</b>"
+      + (isRight ? "" : ' <span class="muted">已记入错题库</span>') + "</p>"
+      + "<p>" + esc(q.s || "") + "</p></div>";
+    html += '<p style="margin-top:12px"><button class="btn" onclick="nextTheory()">'
+      + (st.index >= st.questions.length - 1 ? "查看得分" : "下一题") + "</button></p>";
+  }
+  html += "</div>";
+  document.getElementById("view-theory").innerHTML = html;
+  if (window.scrollTo) window.scrollTo(0, 0);
+}
+function answerTheory(idx) {
+  if (!theoryState || theoryState.answeredCurrent) return;
+  var st = theoryState;
+  var q = st.questions[st.index];
+  st.chosen[st.index] = idx;
+  st.answeredCurrent = true;
+  var isRight = idx === q.correct;
+  recordTheoryAnswer(q.id, idx, isRight);
+  if (!isRight) autoAddTheoryMistake(q, idx, st.topicTitle);
+  renderTheoryQuestion();
+}
+function nextTheory() {
+  if (!theoryState) return;
+  if (theoryState.index >= theoryState.questions.length - 1) { renderTheoryScore(); return; }
+  theoryState.index++;
+  theoryState.answeredCurrent = false;
+  renderTheoryQuestion();
+}
+function renderTheoryScore() {
+  if (!theoryState) return;
+  var st = theoryState;
+  var correctCount = 0;
+  st.questions.forEach(function (q, i) { if (st.chosen[i] === q.correct) correctCount++; });
+  var html = '<div class="card"><h2>' + esc(st.topicTitle) + ' · 本组得分</h2>'
+    + "<p>答对 <b>" + correctCount + " / " + st.questions.length + "</b> 道。</p>"
+    + '<button class="btn" onclick="startTheory(\'' + st.topicId + '\')">再答一遍</button> '
+    + '<button class="btn ghost" onclick="renderTheory()">返回理论题列表</button> '
+    + '<button class="btn ghost" onclick="switchTab(\'errors\')">去错题库看看</button></div>';
+  var wrong = [];
+  st.questions.forEach(function (q, i) { if (st.chosen[i] !== q.correct) wrong.push({ q: q, chosen: st.chosen[i] }); });
+  if (!wrong.length) {
+    html += '<div class="card"><p>这一组全对，知识点掌握得不错！</p></div>';
+  } else {
+    html += '<div class="card"><h2>答错的题（已记入错题库）</h2>';
+    wrong.forEach(function (w) {
+      html += '<div class="card" style="background:#fafbff"><p class="theory-q">' + esc(w.q.q) + "</p>"
+        + '<p style="color:var(--red)">你选的：' + "ABCD"[w.chosen] + ". " + esc(w.q.options[w.chosen]) + "</p>"
+        + '<p style="color:var(--green)">正确答案：' + "ABCD"[w.q.correct] + ". " + esc(w.q.options[w.q.correct]) + "</p>"
+        + '<p class="muted">' + esc(w.q.s || "") + "</p></div>";
+    });
+    html += "</div>";
+  }
+  document.getElementById("view-theory").innerHTML = html;
+  if (window.scrollTo) window.scrollTo(0, 0);
 }
 
 /* ---------- 初始化 ---------- */
