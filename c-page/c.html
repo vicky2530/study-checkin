@@ -94,6 +94,7 @@
   .feedback { border-radius: 8px; padding: 12px; margin-top: 12px; }
   .feedback.ok { background: #eef7f1; border: 1px solid #bfe0cd; }
   .feedback.bad { background: #fdf1f1; border: 1px solid #f0c9c9; }
+  textarea.code-input { min-height: 170px; font-family: Consolas, "Courier New", monospace; font-size: 14px; line-height: 1.5; tab-size: 4; }
   @media (max-width: 600px) {
     header h1 { font-size: 19px; }
     .card { padding: 12px; }
@@ -433,7 +434,9 @@ function renderBankList() {
         html += '<p class="muted">输入说明：' + esc(p.input) + "<br>输出说明：" + esc(p.output) + "</p>";
         html += "<p><b>输入/输出示例：</b></p><pre class=\"light\">示例输入：" + esc(p.sampleIn) + "\n示例输出：" + esc(p.sampleOut) + "</pre>";
         html += "<details><summary>思路提示（点开显示）</summary><p>" + esc(p.hint) + "</p></details>";
-        html += '<label>在这里写代码…</label><textarea id="ans-' + p.id + '" placeholder="在这里写代码…"></textarea>';
+        html += '<label>在这里写代码，点“运行判题”真编译运行，和示例输出比对</label><textarea class="code-input" id="ans-' + p.id + '" onkeydown="codeTabKey(event)">' + esc(CODE_SKELETON) + "</textarea>";
+        html += '<button class="btn" onclick="runJudgeBank(\'' + p.id + '\')">运行判题</button>';
+        html += '<div id="judge-' + p.id + '"></div>';
         html += '<button class="btn" onclick="toggleAnswer(\'' + p.id + '\')">自查</button>';
         html += '<button class="btn ghost" onclick="markCorrect(\'' + p.id + '\')">我做对了</button>';
         html += '<button class="btn danger" onclick="openMistakeForm(\'' + p.id + '\')">我做错了，记入错题库</button>';
@@ -741,6 +744,7 @@ function renderCheat() {
 /* ---------- 问 AI：调本机后端（Flask /api/chat） ---------- */
 var AI_API = "http://127.0.0.1:5000/api/chat";
 var MISTAKES_API = "http://127.0.0.1:5000/api/mistakes";
+var RUN_API = "http://127.0.0.1:5000/api/run";
 var AI_HISTORY_KEY = "c-ai-history";
 var aiImageData = null; /* 当前贴上/上传的图片（base64），问完一次就清掉 */
 var AI_TEACHER_PREFIX = "你是一位耐心细致的C语言老师，正在教一个零基础的大一新生。回答要简单直接、少用术语，概念先讲清楚再给代码，代码尽量短，能举小例子就举小例子。只回答C语言相关的问题。问题：";
@@ -860,6 +864,92 @@ async function askAI() {
   } catch (e) {
     if (ansEl) ansEl.textContent = "连不上后端。先检查这 3 件：\n1. 后端窗口还开着吗？运行 python app.py 的那个 cmd 窗口不能关。\n2. 这个页面要在开着后端的同一台电脑上打开。\n3. 后端启动时有没有显示 Running on http://127.0.0.1:5000？";
     if (stEl) stEl.textContent = "没连上。";
+  }
+}
+
+/* ---------- 编程题判题：代码发给后端真编译运行，输出和示例比对 ---------- */
+var CODE_SKELETON = "#include <stdio.h>\nint main() {\n    \n    return 0;\n}\n";
+/* 输出比对前先规范化：统一换行、去每行行尾空格、去首尾空行（中间空行保留） */
+function normalizeOutput(s) {
+  return String(s == null ? "" : s)
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map(function (line) { return line.replace(/[ \t]+$/, ""); })
+    .join("\n")
+    .replace(/^\n+/, "")
+    .replace(/\n+$/, "");
+}
+function outputsMatch(actual, expected) {
+  return normalizeOutput(actual) === normalizeOutput(expected);
+}
+/* 判题请求体：示例输入是“（无）”时发空字符串 */
+function buildRunBody(code, sampleIn) {
+  var input = (!sampleIn || sampleIn === "（无）") ? "" : sampleIn;
+  return { code: code, input: input };
+}
+window.C_JUDGE = {
+  normalizeOutput: normalizeOutput, outputsMatch: outputsMatch, buildRunBody: buildRunBody
+};
+/* 发代码给后端判题，返回 {status: ok|wrong|compile|timeout|offline|error, ...}；
+   后端没开是 offline，不算做错 */
+async function judgeCode(code, sampleIn, sampleOut) {
+  var data;
+  try {
+    var res = await fetch(RUN_API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(buildRunBody(code, sampleIn)) });
+    data = await res.json();
+  } catch (e) {
+    return { status: "offline" };
+  }
+  if (!data) return { status: "offline" };
+  if (data.error) return { status: "error", message: data.error };
+  if (data.compile_error) return { status: "compile", message: data.compile_error };
+  if (data.timeout) return { status: "timeout", stdout: data.stdout || "" };
+  if (data.ok) {
+    return outputsMatch(data.stdout, sampleOut)
+      ? { status: "ok", stdout: data.stdout }
+      : { status: "wrong", stdout: data.stdout, expected: sampleOut };
+  }
+  return { status: "error", message: "判题出了点问题，再点一次试试" };
+}
+function judgeFeedbackHtml(r) {
+  if (r.status === "ok") return '<div class="feedback ok"><p><b>✓ 判对了</b> 输出和示例一致。</p><pre class="light">' + esc(r.stdout || "（无输出）") + "</pre></div>";
+  if (r.status === "wrong") return '<div class="feedback bad"><p><b>✗ 输出对不上</b> 已记入错题库，改对了再判一次。</p><p class="muted">你的输出：</p><pre class="light">' + esc(r.stdout || "（没有输出）") + '</pre><p class="muted">期望输出：</p><pre class="light">' + esc(r.expected) + "</pre></div>";
+  if (r.status === "compile") return '<div class="feedback bad"><p><b>编译没通过</b> 看报错最后一行，改完再判。</p><pre class="light">' + esc(r.message) + "</pre></div>";
+  if (r.status === "timeout") return '<div class="feedback bad"><p><b>运行超时</b> 跑了 3 秒还没结束，可能死循环了，检查循环条件有没有更新。</p>' + (r.stdout ? '<p class="muted">超时前已输出：</p><pre class="light">' + esc(r.stdout) + "</pre>" : "") + "</div>";
+  if (r.status === "offline") return '<div class="feedback bad"><p><b>后端没开</b> 先开后端再判题（运行 python app.py 的那个窗口不能关）。</p></div>';
+  return '<div class="feedback bad"><p>' + esc(r.message || "判题出了点问题，再点一次试试") + "</p></div>";
+}
+/* 代码框里按 Tab 插入 4 个空格，不跳到下一个按钮 */
+function codeTabKey(e) {
+  if (!e || e.key !== "Tab") return;
+  e.preventDefault();
+  var ta = e.target;
+  var s = ta.selectionStart, en = ta.selectionEnd;
+  ta.value = ta.value.slice(0, s) + "    " + ta.value.slice(en);
+  ta.selectionStart = ta.selectionEnd = s + 4;
+}
+/* 本次打开页面期间，练习题库判题自动记入错题库的题：之后判对了就撤掉（和考试改判一致） */
+var judgeAddedIds = {};
+async function runJudgeBank(pid) {
+  var found = findProblem(pid);
+  if (!found) return;
+  var p = found.problem;
+  var ta = document.getElementById("ans-" + pid);
+  var box = document.getElementById("judge-" + pid);
+  var code = ta ? ta.value : "";
+  if (box) box.innerHTML = '<p class="muted">正在编译运行…</p>';
+  var r = await judgeCode(code, p.sampleIn, p.sampleOut);
+  if (box) box.innerHTML = judgeFeedbackHtml(r);
+  if (r.status === "ok") {
+    var prog = loadProgress();
+    prog[pid] = "correct";
+    saveProgress(prog);
+    if (judgeAddedIds[pid]) { removeMistakeById(judgeAddedIds[pid]); delete judgeAddedIds[pid]; }
+  } else if (r.status === "wrong" || r.status === "compile" || r.status === "timeout") {
+    /* 判错自动进错题库（同一题只记一次，她提交的代码记为错答）；后端没开不记 */
+    var q = { kind: "practice", id: p.id, topicTitle: found.module.title + " · " + found.topic.title, title: p.title, answer: p.answer, analysis: p.analysis };
+    var added = autoAddExamMistake(q, code, "判题没通过");
+    if (added) judgeAddedIds[pid] = added.id;
   }
 }
 
@@ -1083,6 +1173,9 @@ function examQuestionHtml(q, i) {
     html += "<p>" + esc(q.statement) + "</p>";
     html += '<p class="muted">输入说明：' + esc(q.input) + "<br>输出说明：" + esc(q.output) + "</p>";
     html += "<pre class=\"light\">示例输入：" + esc(q.sampleIn) + "\n示例输出：" + esc(q.sampleOut) + "</pre>";
+    html += '<label>在这里写代码，点“运行判题”真编译运行，和示例输出比对</label><textarea class="code-input" id="exam-code-' + i + '" onkeydown="codeTabKey(event)">' + esc(CODE_SKELETON) + "</textarea>";
+    html += '<button class="btn small" onclick="runJudgeExam(' + i + ')">运行判题</button>';
+    html += '<div id="exam-judge-result-' + i + '"></div>';
     html += '<div class="answer-box" id="exam-ans-' + i + '"><h3>参考答案</h3><pre>' + esc(q.answer) + "</pre><h3>解析</h3><p>" + esc(q.analysis) + "</p></div>";
   }
   html += '<button class="btn small" id="exam-show-' + i + '" onclick="examShowAnswer(' + i + ')">看答案</button>';
@@ -1103,8 +1196,9 @@ function examShowAnswer(i) {
   var j = document.getElementById("exam-judge-" + i);
   if (j) j.style.display = "";
 }
-/* 考试点“我做错了”自动记入错题库：题目和正确答案直接带过去，三项分析留空以后再补 */
-function buildExamMistake(q) {
+/* 考试点“我做错了”自动记入错题库：题目和正确答案直接带过去，三项分析留空以后再补；
+   判题进来的带上她实际提交的代码（myCode）和错误说明（errorText） */
+function buildExamMistake(q, myCode, errorText) {
   var isTheory = q.kind === "theory";
   return {
     id: "exam-" + q.id + "-" + Date.now(),
@@ -1113,29 +1207,29 @@ function buildExamMistake(q) {
     topic: q.topicTitle || "C",
     date: new Date().toISOString().slice(0, 10),
     status: "待复习",
-    error: "测试中做错",
+    error: errorText || "测试中做错",
     understanding: "",
     detail: isTheory ? (q.s || "") : (q.analysis || ""),
-    myCode: "（自判做错，未记录自己的答案）",
+    myCode: myCode ? myCode : "（自判做错，未记录自己的答案）",
     correctCode: isTheory ? q.a : (q.answer || "")
   };
 }
-function autoAddExamMistake(q) {
+function autoAddExamMistake(q, myCode, errorText) {
   var list = loadMistakes();
   var exists = list.some(function (m) { return m.examQId === q.id; });
   if (exists) return null;
-  var item = buildExamMistake(q);
+  var item = buildExamMistake(q, myCode, errorText);
   list.unshift(item);
   saveMistakes(list);
   postMistakeToDB(item); /* 顺手同步一份进数据库；失败也不影响本地保存 */
   return item;
 }
-function examJudge(i, ok) {
+function examJudge(i, ok, myCode) {
   if (!examState) return;
   var q = examState.questions[i];
   examState.judgments[q.id] = ok;
   if (!ok) {
-    var added = autoAddExamMistake(q);
+    var added = autoAddExamMistake(q, myCode);
     if (added) {
       if (!examState.autoAdded) examState.autoAdded = {};
       examState.autoAdded[q.id] = added.id;
@@ -1152,6 +1246,23 @@ function examJudge(i, ok) {
     mark.style.color = ok ? "var(--green)" : "var(--red)";
   }
   if (examState.kind === "full") saveFullProgress();
+}
+/* 考试里编程题运行判题：判对自动记对、判错自动记错进错题库（带她提交的代码）；
+   后端没开/判题出错不判分；判完露出手动自判按钮，她可以改判 */
+async function runJudgeExam(i) {
+  if (!examState) return;
+  var q = examState.questions[i];
+  if (!q || q.kind !== "practice") return;
+  var ta = document.getElementById("exam-code-" + i);
+  var box = document.getElementById("exam-judge-result-" + i);
+  var code = ta ? ta.value : "";
+  if (box) box.innerHTML = '<p class="muted">正在编译运行…</p>';
+  var r = await judgeCode(code, q.sampleIn, q.sampleOut);
+  if (box) box.innerHTML = judgeFeedbackHtml(r);
+  if (r.status === "offline" || r.status === "error") return;
+  var j = document.getElementById("exam-judge-" + i);
+  if (j) j.style.display = "";
+  examJudge(i, r.status === "ok", code);
 }
 function startExamTimer() {
   updateExamTimer();
@@ -1191,7 +1302,7 @@ function startModuleTest(moduleNum) {
     timerId: null, saveTimerId: null
   };
   var html = examHeadHtml("模块测试 · " + DATA.modules[moduleNum - 1].title,
-    "10 道题（理论 5 + 编程 5），每题 10 分，满分 100 分，限时 30 分钟。先点“看答案”，再点“我做对了 / 我做错了”自判，没判的按错算。");
+    "10 道题（理论 5 + 编程 5），每题 10 分，满分 100 分，限时 30 分钟。编程题在答题区写代码点“运行判题”真运行判对错；也可以点“看答案”再点“我做对了 / 我做错了”自判，没判的按错算。");
   if (theoryCount < 5) html += '<div class="card"><p class="muted">理论题库还没加载完，本次只有 ' + questions.length + ' 道题（理论 ' + theoryCount + ' 道），等理论数据补齐后恢复 10 道题。</p></div>';
   html += examQuestionsHtml();
   html += '<div class="card"><button class="btn" onclick="submitExam(false)">交卷</button> <button class="btn ghost" onclick="backToMap()">退出（不保存）</button></div>';
@@ -1203,7 +1314,7 @@ function startModuleTest(moduleNum) {
 function renderFullHome() {
   var full = loadFullRecords();
   var prog = loadFullProgress();
-  var html = '<div class="card"><h2>全模块测试 · 选卷</h2><p class="muted">每套 20 题：理论 10 道 + 编程 10 道，每题 5 分，满分 100 分，限时 60 分钟。先点“看答案”再自判对错，没判的按错算。10 套卷子题目不重复，进度每 10 秒自动保存，刷新后可以继续。</p><button class="btn ghost" onclick="backToMap()">← 返回模块地图</button></div>';
+  var html = '<div class="card"><h2>全模块测试 · 选卷</h2><p class="muted">每套 20 题：理论 10 道 + 编程 10 道，每题 5 分，满分 100 分，限时 60 分钟。编程题在答题区写代码点“运行判题”真运行判对错，也可以点“看答案”自判，没判的按错算。10 套卷子题目不重复，进度每 10 秒自动保存，刷新后可以继续。</p><button class="btn ghost" onclick="backToMap()">← 返回模块地图</button></div>';
   if (prog) {
     var remain = computeResumeRemaining(prog, Date.now());
     if (remain > 0) {
@@ -1263,7 +1374,7 @@ function startFullSet(setNum, resume) {
     startedAt: startedAt, deadline: deadline, timerId: null, saveTimerId: null
   };
   var html = examHeadHtml("全模块测试 · 第 " + setNum + " 套",
-    "20 道题（理论 10 + 编程 10），每题 5 分，满分 100 分，限时 60 分钟。先点“看答案”，再点“我做对了 / 我做错了”自判，没判的按错算。进度每 10 秒自动保存，刷新后可以继续。");
+    "20 道题（理论 10 + 编程 10），每题 5 分，满分 100 分，限时 60 分钟。编程题在答题区写代码点“运行判题”真运行判对错；也可以点“看答案”再点“我做对了 / 我做错了”自判，没判的按错算。进度每 10 秒自动保存，刷新后可以继续。");
   if (questions.length < 20) html += '<div class="card"><p class="muted">理论题库还没加载完，本次只有 ' + questions.length + ' 道题，等理论数据补齐后恢复 20 道题。</p></div>';
   html += examQuestionsHtml();
   html += '<div class="card"><button class="btn" onclick="submitExam(false)">交卷</button> <button class="btn danger" onclick="abandonFullTest()">放弃本次测试</button></div>';
@@ -1482,7 +1593,7 @@ function renderTheory() {
     });
   });
   var html = '<div class="card daily-card"><h2>理论题 · 选择题</h2>'
-    + '<p>每个知识点 10 道选择题，概念题和看代码选答案都有，总结这一节的知识点。不用敲代码，点选作答，立刻判对错；答错的自动进错题库。</p>'
+    + '<p>每章 50 道选择题，按知识点分开刷，概念题和看代码选答案都有，总结这一节的知识点。不用敲代码，点选作答，立刻判对错；答错的自动进错题库。</p>'
     + '<p class="muted">一共 ' + totalQ + ' 道，已答 ' + totalAnswered + ' 道，答对 ' + totalCorrect + ' 道。进度存在本机，刷新不丢。</p></div>';
   DATA.modules.forEach(function (m) {
     html += '<div class="card"><h2>' + esc(m.num) + " " + esc(m.title) + "</h2>";
