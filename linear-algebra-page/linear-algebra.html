@@ -76,6 +76,8 @@
   .mark-btn.on-bad { background: var(--red); border-color: var(--red); color: #fff; }
   .result-correct { color: var(--green); font-weight: bold; }
   .result-wrong { color: var(--red); font-weight: bold; }
+  .answer-box { margin: 8px 0; }
+  .answer-box textarea { min-height: 90px; background: #fffdf5; }
   .note { font-size: 13px; color: var(--muted); margin-top: 8px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .card.flash { background: #fff8e6; }
@@ -119,6 +121,14 @@ function getProgress() { return storeGet("la-progress", {}); }
 function getMistakes() { return storeGet("la-mistakes", []); }
 function getDaily() { return storeGet("la-daily", {}); }
 function getAttempts() { return storeGet("la-attempts", {}); }
+function getAnswers() { return storeGet("la-answers", {}); }
+function answerOf(key) { return getAnswers()[key] || ""; }
+function saveAnswer(key, val) { var a = getAnswers(); if (val) a[key] = val; else delete a[key]; storeSet("la-answers", a); }
+/* 答题区：写的内容按题目 id 存 la-answers，刷新/切换知识点回来还在 */
+function answerBoxHTML(key, placeholder, answers) {
+  var val = answers ? (answers[key] || "") : answerOf(key);
+  return '<div class="answer-box"><textarea id="ansbox-' + key + '" placeholder="' + placeholder + '" oninput="saveAnswer(\'' + key + '\', this.value)">' + esc(val) + '</textarea></div>';
+}
 function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
 function renderMath() { try { if (typeof renderMathInElement === "function") { renderMathInElement(document.getElementById("main"), { delimiters: [{ left: "$$", right: "$$", display: true }, { left: "$", right: "$", display: false }] }); } } catch (e) {} }
 function levelBadge(l) { return l === "基础" ? '<span class="badge basic">基础</span>' : l === "进阶" ? '<span class="badge mid">进阶</span>' : '<span class="badge hard">难题</span>'; }
@@ -284,8 +294,9 @@ function renderHome() {
     html += '<div class="card"><h2>每日一题</h2>'
       + '<p class="muted">' + esc(d.ch.title) + ' · ' + esc(d.sec.title) + ' · ' + esc(d.pt.title) + ' ' + levelBadge(d.ex.level) + '</p>'
       + '<p>' + esc(d.ex.q) + '</p>'
+      + answerBoxHTML(d.ex.id, "在这里写过程和答案，写完点自查对照")
       + '<button class="btn" onclick="toggleAns(\'daily-ans\')">自查</button>'
-      + '<div id="daily-ans" class="ans hidden"><p><b>答案：</b>' + esc(d.ex.a) + '</p>' + (d.ex.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(d.ex.approach) + '</div>' : '') + '<p><b>分步解析：</b>' + esc(d.ex.s) + '</p></div>'
+      + '<div id="daily-ans" class="ans hidden"><p><b>答案：</b>' + esc(d.ex.a) + '</p>' + (d.ex.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(d.ex.approach) + '</div>' : '') + '<p><b>分步解析：</b>' + esc(d.ex.s) + '</p>' + judgeButtonsHTML(d.ex.id) + '</div>'
       + (daily[today] ? '<button class="btn" disabled>✓ 今天已完成</button>'
         : '<button class="btn ghost" onclick="setDailyDone()">打卡：今天已完成</button>')
       + '</div>';
@@ -318,6 +329,7 @@ function renderChapters() {
 function renderChapter() {
   var c = CHAPTERS[curChapter - 1]; if (!c) return;
   var prog = getProgress();
+  var answers = getAnswers(), attempts = getAttempts();
   var pts = []; c.sections.forEach(function (s) { s.points.forEach(function (p) { pts.push(p); }); });
   var learned = pts.filter(function (p) { return prog[p.id]; }).length;
   var html = '<div class="card"><h2>第' + c.num + '章 ' + esc(c.title) + '</h2><p class="muted">' + esc(c.intro || "") + '</p>'
@@ -345,7 +357,7 @@ function renderChapter() {
   // 各节知识点
   c.sections.forEach(function (s) {
     html += '<div class="card"><h2>§' + esc(s.id) + ' ' + esc(s.title) + '</h2>';
-    s.points.forEach(function (p) { html += pointHTML(p, prog); });
+    s.points.forEach(function (p) { html += pointHTML(p, prog, answers, attempts); });
     html += '</div>';
   });
   // 本章解题方法总结
@@ -357,6 +369,7 @@ function renderChapter() {
         + '<p><b>步骤：</b></p><ol>' + (m.steps || []).map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>';
       if (m.example) {
         html += '<p><b>例题：</b>' + esc(m.example.q) + '</p>'
+          + answerBoxHTML("mx-" + m.id, "先在这里写过程和答案，再点看答案对照", answers)
           + '<button class="btn small" onclick="toggleAns(\'mx-' + m.id + '\')">看答案</button>'
           + '<div id="mx-' + m.id + '" class="ans hidden"><p><b>答案：</b>' + esc(m.example.a) + '</p><p><b>解析：</b>' + esc(m.example.s) + '</p></div>';
       }
@@ -368,7 +381,7 @@ function renderChapter() {
   html += '<div class="card"><h2>本章公式小结</h2>' + formulaTableHTML(c.formulas || []) + '</div>';
   var body = document.getElementById("chBody"); if (body) { body.innerHTML = html; renderMath(); }
 }
-function pointHTML(p, prog) {
+function pointHTML(p, prog, answers, attempts) {
   var learned = !!(prog && prog[p.id]);
   var html = '<div class="point-card' + (learned ? ' learned' : '') + '" id="point-' + p.id + '">'
     + '<h3>' + esc(p.title) + ' ' + (learned ? '<span class="badge basic">✓已学完</span>' : '') + '</h3>'
@@ -380,23 +393,71 @@ function pointHTML(p, prog) {
   }
   if (p.example) {
     html += '<p><b>例题：</b>' + esc(p.example.q) + '</p>'
+      + answerBoxHTML("ex-" + p.id, "先在这里写过程和答案，再点看答案对照", answers)
       + '<button class="btn small" onclick="toggleAns(\'ex-' + p.id + '\')">看答案</button>'
       + '<div id="ex-' + p.id + '" class="ans hidden"><p><b>答案：</b>' + esc(p.example.a) + '</p><p><b>解析：</b>' + esc(p.example.s) + '</p></div>';
   }
-  (p.exercises || []).forEach(function (e) { html += exerciseHTML(e); });
+  (p.exercises || []).forEach(function (e) { html += exerciseHTML(e, answers, attempts); });
   html += '<button class="btn small ' + (learned ? 'on' : 'ghost') + '" onclick="toggleLearned(\'' + p.id + '\')">' + (learned ? '✓ 已学完' : '标记学完') + '</button>';
   html += '</div>';
   return html;
 }
-function exerciseHTML(e) {
+function exerciseHTML(e, answers, attempts) {
   return '<div class="card" style="margin:10px 0"><p>' + levelBadge(e.level) + esc(e.q) + '</p>'
+    + answerBoxHTML(e.id, "在这里写过程和答案，写完点自查对照", answers)
     + '<button class="btn small" onclick="toggleAns(\'a-' + e.id + '\');recordAttempt(\'' + e.id + '\')">自查</button>'
     + '<button class="btn small ghost" onclick="addMistake(\'' + e.id + '\')">加入错题库</button>'
-    + '<div id="a-' + e.id + '" class="ans hidden"><p><b>答案：</b>' + esc(e.a) + '</p>' + (e.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(e.approach) + '</div>' : '') + '<p><b>分步解析：</b>' + esc(e.s) + '</p></div></div>';
+    + '<div id="a-' + e.id + '" class="ans hidden"><p><b>答案：</b>' + esc(e.a) + '</p>' + (e.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(e.approach) + '</div>' : '') + '<p><b>分步解析：</b>' + esc(e.s) + '</p>' + judgeButtonsHTML(e.id, attempts) + '</div></div>';
+}
+/* 自查展开后自评：点错自动进错题库（带答题区内容），点对记做对；样式和测试自判分一致 */
+function judgeButtonsHTML(qid, attempts) {
+  var ok = attemptOk((attempts || getAttempts())[qid]);
+  return '<div class="row"><button id="ex-good-' + qid + '" class="btn small mark-btn' + (ok === true ? ' on-good' : '') + '" onclick="exerciseJudge(\'' + qid + '\',true)">我做对了</button>'
+    + '<button id="ex-bad-' + qid + '" class="btn small mark-btn' + (ok === false ? ' on-bad' : '') + '" onclick="exerciseJudge(\'' + qid + '\',false)">我做错了</button></div>';
+}
+var sessionAutoMistakes = {}; /* 本次打开页面后点「我做错了」自动进库的题 qid -> 错题 id；改点对只撤这些，以前就在库里的不撤 */
+function writtenAnswer(qid) { var t = answerOf(qid); return t.trim() ? t : "未作答"; }
+function exerciseJudge(qid, ok) {
+  recordJudged(qid, ok);
+  var g = document.getElementById("ex-good-" + qid), b = document.getElementById("ex-bad-" + qid);
+  if (g) g.classList.toggle("on-good", ok);
+  if (b) b.classList.toggle("on-bad", !ok);
+  if (!ok) autoAddMistake(qid);
+  else removeSessionAutoMistake(qid);
+}
+function autoAddMistake(qid) {
+  var x = findExercise(qid); if (!x) return;
+  var list = getMistakes();
+  var exist = null;
+  list.forEach(function (m) { if (m.qid === qid) exist = m; });
+  if (exist) { /* 已在库里不重复进；答题区改了就更新错答并同步数据库 */
+    var w = writtenAnswer(qid);
+    if (exist.myAnswer !== w) { exist.myAnswer = w; storeSet("la-mistakes", list); if (exist.dbId != null) updateMistakeInDB(exist); }
+    return;
+  }
+  var item = { id: "m-" + Date.now() + "-" + Math.floor(Math.random() * 1000), qid: qid, ch: x.ch.num, q: x.ex.q, answer: x.ex.a, explain: x.ex.s, myAnswer: writtenAnswer(qid), reasons: [], note: "", redo: "", mastered: false, createdAt: new Date().toISOString().slice(0, 10) };
+  list.unshift(item);
+  storeSet("la-mistakes", list); updateMistakeCount();
+  sessionAutoMistakes[qid] = item.id;
+  postMistakeToDB(item);
+}
+function removeSessionAutoMistake(qid) {
+  var mid = sessionAutoMistakes[qid]; if (!mid) return;
+  delete sessionAutoMistakes[qid];
+  var list = getMistakes();
+  var target = null;
+  list.forEach(function (m) { if (m.id === mid) target = m; });
+  if (!target) return;
+  storeSet("la-mistakes", list.filter(function (m) { return m.id !== mid; }));
+  updateMistakeCount();
+  if (target.dbId != null) deleteMistakeFromDB(target.dbId);
 }
 function toggleLearned(pid) { var prog = getProgress(); if (prog[pid]) delete prog[pid]; else prog[pid] = true; storeSet("la-progress", prog); if (curTab === "chapters") renderChapter(); else if (curTab === "home") renderHome(); }
 function jumpPoint(pid) { var el = document.getElementById("point-" + pid); if (el) { el.scrollIntoView(); el.classList.add("flash"); setTimeout(function () { el.classList.remove("flash"); }, 1500); } }
-function recordAttempt(qid) { var a = getAttempts(); a[qid] = new Date().toISOString().slice(0, 10); storeSet("la-attempts", a); }
+function recordAttempt(qid) { var a = getAttempts(); if (!a[qid]) { a[qid] = new Date().toISOString().slice(0, 10); storeSet("la-attempts", a); } /* 已判过对错的不覆盖，免得再点自查把对错记录冲掉 */ }
+/* 判过对错的尝试：记到同一条 la-attempts 里（旧的只有日期字符串，新的是 {d, ok}；看板按 ok 算正确率） */
+function recordJudged(qid, ok) { var a = getAttempts(); a[qid] = { d: new Date().toISOString().slice(0, 10), ok: !!ok }; storeSet("la-attempts", a); }
+function attemptOk(v) { if (v && typeof v === "object") return typeof v.ok === "boolean" ? v.ok : null; return null; }
 function formulaTableHTML(list) {
   if (!list.length) return '<p class="muted">本章暂无公式小结。</p>';
   var html = '<table class="formula-table"><tr><th style="width:35%">公式</th><th>表达式</th></tr>';
@@ -419,9 +480,10 @@ function renderPracticeList() {
   var order = { "基础": 0, "进阶": 1, "难题": 2 };
   list.sort(function (a, b) { return (order[a.ex.level] - order[b.ex.level]) || (a.ch.num - b.ch.num); });
   var html = '<p class="muted">共 ' + list.length + ' 道题</p>';
+  var answers = getAnswers(), attempts = getAttempts();
   list.forEach(function (x) {
     html += '<div class="card"><p><span class="badge ch">第' + x.ch.num + '章</span>' + levelBadge(x.ex.level) + esc(x.ex.q) + '</p>'
-      + '<p class="muted">' + esc(x.pt.title) + '</p>' + exerciseHTML(x.ex) + '</div>';
+      + '<p class="muted">' + esc(x.pt.title) + '</p>' + exerciseHTML(x.ex, answers, attempts) + '</div>';
   });
   var el = document.getElementById("prList"); if (el) { el.innerHTML = html; renderMath(); }
 }
@@ -495,10 +557,12 @@ async function postMistakeToDB(m) {
     var data = await res.json();
     if (data && data.ok && data.id != null) {
       var list = getMistakes();
+      var found = false;
       for (var i = 0; i < list.length; i++) {
-        if (list[i].id === m.id) { list[i].dbId = data.id; break; }
+        if (list[i].id === m.id) { list[i].dbId = data.id; found = true; break; }
       }
-      storeSet("la-mistakes", list);
+      if (found) storeSet("la-mistakes", list);
+      else deleteMistakeFromDB(data.id); /* 传的过程中本地已撤掉（改点对了）：数据库刚写的那行也删掉，免得下次同步又回来 */
     }
   } catch (e) { /* 后端没开：不同步，本地已保存，不影响 */ }
   delete postingIds[m.id];
@@ -520,7 +584,7 @@ function addMistake(qid) {
   var x = findExercise(qid); if (!x) return;
   var list = getMistakes();
   if (list.some(function (m) { return m.qid === qid; })) { alert("这道题已在错题库里。"); return; }
-  var item = { id: "m-" + Date.now(), qid: qid, ch: x.ch.num, q: x.ex.q, answer: x.ex.a, explain: x.ex.s, myAnswer: "", reasons: [], note: "", redo: "", mastered: false, createdAt: new Date().toISOString().slice(0, 10) };
+  var item = { id: "m-" + Date.now(), qid: qid, ch: x.ch.num, q: x.ex.q, answer: x.ex.a, explain: x.ex.s, myAnswer: writtenAnswer(qid), reasons: [], note: "", redo: "", mastered: false, createdAt: new Date().toISOString().slice(0, 10) };
   list.unshift(item);
   storeSet("la-mistakes", list); updateMistakeCount();
   postMistakeToDB(item); /* 顺手同步一份进数据库；失败也不影响本地保存 */
@@ -578,21 +642,21 @@ function renderProgress() {
       + '<td class="num">' + (r.quizBest === null ? '—' : r.quizBest + ' / 100') + '</td>'
       + '<td class="num">' + (r.fullBest === null ? '—' : r.fullBest + ' / ' + r.fullBestTotal) + '</td></tr>';
   });
-  html += '</tbody></table><p class="muted">“已做”按点过“自查”的练习题数算；“正确率”按章节测试和全书测试的自判分算（答对题数 / 已判题数），没考过的章节显示“—”。</p></div>';
+  html += '</tbody></table><p class="muted">“已做”按点过“自查”的练习题数算；“正确率”按平时练习自查自评、章节测试和全书测试的自判分算（答对题数 / 已判题数），还没判过题的章节显示“—”。</p></div>';
   // d. 最弱的一章
   var weak = null;
   rows.forEach(function (r) { if (r.rate === null) return; if (!weak || r.rate < weak.rate) weak = r; });
   html += '<div class="card"><h2>最弱的一章</h2>';
   if (weak) html += '<p>最弱的是 <b>第' + weak.num + '章 ' + esc(weak.title) + '</b>，正确率 ' + dashPct(weak.rate) + '（答对 ' + weak.correct + ' / ' + weak.total + ' 题）。</p>';
   else html += '<p class="muted">还没有做题数据，先考一套章节测试或全书测试再来看。</p>';
-  html += '<p class="muted">按章节测试和全书测试的正确率算。</p></div>';
+  html += '<p class="muted">按平时练习自评和章节/全书测试的正确率算。</p></div>';
   // e. 总体正确率
   var totC = 0, totT = 0;
   rows.forEach(function (r) { totC += r.correct; totT += r.total; });
   html += '<div class="card"><h2>总体正确率</h2>';
-  if (totT > 0) html += '<p>章节测试和全书测试一共判了 <b>' + totT + '</b> 道题，答对 <b>' + totC + '</b> 道，总体正确率 <b>' + dashPct(totC / totT) + '</b>。</p>';
+  if (totT > 0) html += '<p>平时练习和章节/全书测试一共判了 <b>' + totT + '</b> 道题，答对 <b>' + totC + '</b> 道，总体正确率 <b>' + dashPct(totC / totT) + '</b>。</p>';
   else html += '<p class="muted">还没有做题数据。</p>';
-  html += '<p class="muted">只算自判分的测试题；平时练习点“自查”不计正确率。</p></div>';
+  html += '<p class="muted">算平时练习自查后点“我做对了 / 我做错了”的自评，加上章节/全书测试的自判分；只点自查没自评的不计。</p></div>';
   // ---- 下面是原来的进度统计内容（保留） ----
   var prog = getProgress(), attempts = getAttempts(), list = getMistakes();
   var done = Object.keys(attempts).length;
@@ -908,13 +972,13 @@ function dashChapterStats() {
     var pts = [], exTotal = 0;
     c.sections.forEach(function (s) { s.points.forEach(function (p) { pts.push(p); exTotal += (p.exercises || []).length; }); });
     var learned = pts.filter(function (p) { return prog[p.id]; }).length;
-    var done = 0;
-    Object.keys(attempts).forEach(function (qid) { var x = findExercise(qid); if (x && x.ch.num === c.num) done++; });
+    var done = 0, pc = 0, pt2 = 0;
+    Object.keys(attempts).forEach(function (qid) { var x = findExercise(qid); if (x && x.ch.num === c.num) { done++; var ok = attemptOk(attempts[qid]); if (ok !== null) { pt2++; if (ok) pc++; } } });
     var qc = 0, qt = 0, qb = null;
     qrecs.forEach(function (r) { if (r.ch === c.num) { qc += r.correct; qt += r.total; if (qb === null || r.score > qb) qb = r.score; } });
     var fc = 0, ft = 0, fb = null;
     frecs.forEach(function (r) { var b = r.byCh && r.byCh[c.num]; if (b) { fc += b.correct; ft += b.total; var p5 = b.correct * FULL_POINTS; if (fb === null || p5 > fb) fb = p5; } });
-    var tc = qc + fc, tt = qt + ft;
+    var tc = qc + fc + pc, tt = qt + ft + pt2; /* 正确率含平时练习自查自评（la-attempts 里判过对错的） */
     return { num: c.num, title: c.title, points: pts.length, learned: learned, exTotal: exTotal, done: done, correct: tc, total: tt, rate: tt > 0 ? tc / tt : null, quizBest: qb, fullBest: fb, fullBestTotal: (FULL_MIX[c.num] || 0) * FULL_POINTS };
   });
 }
