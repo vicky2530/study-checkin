@@ -53,6 +53,9 @@
   input[type="text"], select { width: 100%; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; margin: 4px 0 10px; }
   label { font-size: 13px; color: var(--muted); display: block; margin-top: 8px; }
   label b { color: var(--red); }
+  .bank-subnav { display: flex; gap: 8px; margin-bottom: 14px; }
+  .bank-subnav button { flex: 1; padding: 11px 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 15px; color: var(--muted); cursor: pointer; }
+  .bank-subnav button.active { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: bold; }
   .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
   .toolbar select, .toolbar input[type="text"] { flex: 1; min-width: 120px; margin: 0; }
   .topic-head { cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
@@ -114,7 +117,6 @@
 <nav class="tabs">
   <button id="tab-map" class="active" onclick="switchTab('map')">模块地图</button>
   <button id="tab-bank" onclick="switchTab('bank')">练习题库</button>
-  <button id="tab-theory" onclick="switchTab('theory')">理论题</button>
   <button id="tab-errors" onclick="switchTab('errors')">错题库 <span id="err-count"></span></button>
   <button id="tab-prompt" onclick="switchTab('prompt')">提示词</button>
   <button id="tab-cheat" onclick="switchTab('cheat')">速查表</button>
@@ -123,7 +125,6 @@
 <main>
   <section id="view-map"></section>
   <section id="view-bank" style="display:none"></section>
-  <section id="view-theory" style="display:none"></section>
   <section id="view-errors" style="display:none"></section>
   <section id="view-prompt" style="display:none"></section>
   <section id="view-cheat" style="display:none"></section>
@@ -256,13 +257,13 @@ function findTopic(topicId) {
 function switchTab(tab) {
   /* 考试中途点页签 = 退出考试；全模块测试的进度已保存，可断点续做 */
   if (examState) { stopExamTimers(); if (examState.kind === "full") saveFullProgress(); examState = null; }
-  ["map", "bank", "theory", "errors", "prompt", "cheat", "ai"].forEach(function (t) {
+  ["map", "bank", "errors", "prompt", "cheat", "ai"].forEach(function (t) {
     document.getElementById("tab-" + t).classList.toggle("active", t === tab);
     document.getElementById("view-" + t).style.display = t === tab ? "" : "none";
   });
+  document.getElementById("view-exam").style.display = "none";
   if (tab === "map") renderMap();
   if (tab === "bank") renderBank();
-  if (tab === "theory") renderTheory();
   if (tab === "errors") { renderMistakes(); syncMistakesFromDB(); }
   if (tab === "prompt") renderPrompt();
   if (tab === "cheat") renderCheat();
@@ -278,7 +279,6 @@ function renderMap() {
   var html = "";
   html += dailyCardHtml(prog);
   html += progressBarHtml(doneTotal, totalProbs);
-  html += fullTestCardHtml();
   html += dashboardHtml(prog);
   DATA.modules.forEach(function (m) {
     var mTotal = 0, mDone = 0;
@@ -316,6 +316,7 @@ function toggleTopic(topicId) {
   if (el) el.style.display = el.style.display === "none" ? "" : "none";
 }
 function goToBank(topicId) {
+  bankSection = "code";
   bankFilter.topic = topicId;
   switchTab("bank");
   var sel = document.getElementById("bank-topic");
@@ -372,6 +373,7 @@ function findProblem(pid) {
 function goToDaily(pid) {
   var found = findProblem(pid);
   if (!found) return;
+  bankSection = "code";
   bankFilter.topic = found.topic.id;
   bankFilter.level = "all";
   bankFilter.keyword = "";
@@ -380,10 +382,31 @@ function goToDaily(pid) {
   if (ta) ta.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
-/* ---------- 练习题库 ---------- */
+/* ---------- 练习题库：理论题 / 编程题 / 全模块考试 三个子页签 ---------- */
 var bankFilter = { topic: "all", level: "all", keyword: "" };
+var bankSection = "code"; /* 默认编程题；本次打开页面期间记住上次选的子页签 */
+function bankSubnavHtml() {
+  var items = [["theory", "理论题"], ["code", "编程题"], ["full", "全模块考试"]];
+  var html = '<div class="bank-subnav">';
+  items.forEach(function (it) {
+    html += '<button' + (bankSection === it[0] ? ' class="active"' : "") + ' onclick="setBankSection(\'' + it[0] + '\')">' + it[1] + "</button>";
+  });
+  return html + "</div>";
+}
+function setBankSection(section) {
+  bankSection = section;
+  renderBank();
+}
 function renderBank() {
-  var progress = loadProgress();
+  document.getElementById("view-bank").innerHTML = bankSubnavHtml() + '<div id="bank-section"></div>';
+  if (bankSection === "theory") { renderTheory(); return; }
+  if (bankSection === "full") {
+    document.getElementById("bank-section").innerHTML = fullTestCardHtml();
+    return;
+  }
+  renderBankCode();
+}
+function renderBankCode() {
   var html = '<div class="toolbar">'
     + '<select id="bank-topic" onchange="bankFilter.topic=this.value;renderBank()"><option value="all">全部知识点</option>';
   DATA.modules.forEach(function (m) {
@@ -400,7 +423,7 @@ function renderBank() {
     + '</select>'
     + '<input type="text" placeholder="按标题搜索" value="' + esc(bankFilter.keyword) + '" oninput="bankFilter.keyword=this.value;renderBankList()"></div>';
   html += '<div id="bank-list"></div>';
-  document.getElementById("view-bank").innerHTML = html;
+  document.getElementById("bank-section").innerHTML = html;
   renderBankList();
 }
 function renderBankList() {
@@ -1152,7 +1175,7 @@ function stopExamTimers() {
 }
 function showExamView(html) {
   stopExamTimers();
-  ["map", "bank", "theory", "errors", "prompt", "cheat", "ai"].forEach(function (t) {
+  ["map", "bank", "errors", "prompt", "cheat", "ai"].forEach(function (t) {
     document.getElementById("tab-" + t).classList.remove("active");
     document.getElementById("view-" + t).style.display = "none";
   });
@@ -1162,6 +1185,7 @@ function showExamView(html) {
   if (window.scrollTo) window.scrollTo(0, 0);
 }
 function backToMap() { stopExamTimers(); examState = null; switchTab("map"); }
+function backToBank(section) { stopExamTimers(); examState = null; bankSection = section || "code"; switchTab("bank"); }
 function examHeadHtml(title, desc) {
   return '<div class="card"><h2>' + esc(title) + '</h2><p class="muted">' + esc(desc) + '</p><p>剩余时间：<b id="exam-timer">--:--</b></p></div>';
 }
@@ -1317,7 +1341,7 @@ function startModuleTest(moduleNum) {
 function renderFullHome() {
   var full = loadFullRecords();
   var prog = loadFullProgress();
-  var html = '<div class="card"><h2>全模块测试 · 选卷</h2><p class="muted">每套 20 题：理论 10 道 + 编程 10 道，每题 5 分，满分 100 分，限时 60 分钟。编程题在答题区写代码点“运行判题”真运行判对错，也可以点“看答案”自判，没判的按错算。10 套卷子题目不重复，进度每 10 秒自动保存，刷新后可以继续。</p><button class="btn ghost" onclick="backToMap()">← 返回模块地图</button></div>';
+  var html = '<div class="card"><h2>全模块测试 · 选卷</h2><p class="muted">每套 20 题：理论 10 道 + 编程 10 道，每题 5 分，满分 100 分，限时 60 分钟。编程题在答题区写代码点“运行判题”真运行判对错，也可以点“看答案”自判，没判的按错算。10 套卷子题目不重复，进度每 10 秒自动保存，刷新后可以继续。</p><button class="btn ghost" onclick="backToBank(\'full\')">← 返回练习题库</button></div>';
   if (prog) {
     var remain = computeResumeRemaining(prog, Date.now());
     if (remain > 0) {
@@ -1429,7 +1453,9 @@ function examResultHtml(st, res, auto, timeUsedSec) {
     + "<p>得分：<b>" + res.score + " / " + (res.total * st.pointsEach) + " 分</b>，做对 " + res.correct + " / " + res.total + " 题，用时 " + fmtTime(timeUsedSec) + "。</p>";
   if (st.kind === "full") html += '<button class="btn" onclick="renderFullHome()">再考一套</button>';
   else html += '<button class="btn" onclick="startModuleTest(' + st.module + ')">再考一次</button>';
-  html += ' <button class="btn ghost" onclick="backToMap()">返回模块地图</button></div>';
+  html += st.kind === "full"
+    ? ' <button class="btn ghost" onclick="backToBank(\'full\')">返回练习题库</button></div>'
+    : ' <button class="btn ghost" onclick="backToMap()">返回模块地图</button></div>';
   st.questions.forEach(function (q, i) {
     var ok = st.judgments[q.id] === true;
     html += '<div class="card"><p><b>第 ' + (i + 1) + ' 题</b> ' + (ok ? '<span class="done-mark">✓ 做对了</span>' : '<span style="color:var(--red);font-weight:bold">✗ 做错了 / 没判</span>') + ' <span class="badge topic">' + esc(q.topicTitle) + "</span></p>";
@@ -1585,6 +1611,16 @@ window.C_THEORY = {
 };
 
 var theoryState = null; /* {topicId, moduleTitle, topicTitle, questions, index, chosen[], answeredCurrent, autoAdded{}} */
+function theoryMount() {
+  /* 理论题界面挂在练习题库的 bank-section 里；壳不在时先把子页签切到理论题并重建 */
+  var el = document.getElementById("bank-section");
+  if (!el || bankSection !== "theory") {
+    bankSection = "theory";
+    document.getElementById("view-bank").innerHTML = bankSubnavHtml() + '<div id="bank-section"></div>';
+    el = document.getElementById("bank-section");
+  }
+  return el;
+}
 function renderTheory() {
   theoryState = null;
   var progress = loadTheoryProgress();
@@ -1611,7 +1647,7 @@ function renderTheory() {
     });
     html += "</div>";
   });
-  document.getElementById("view-theory").innerHTML = html;
+  theoryMount().innerHTML = html;
 }
 function startTheory(topicId) {
   var c = collectTopicTheory(topicId);
@@ -1661,7 +1697,7 @@ function renderTheoryQuestion() {
   }
   html += "</p>";
   html += "</div>";
-  document.getElementById("view-theory").innerHTML = html;
+  theoryMount().innerHTML = html;
   if (window.scrollTo) window.scrollTo(0, 0);
 }
 function answerTheory(idx) {
@@ -1732,7 +1768,7 @@ function renderTheoryScore() {
     });
     html += "</div>";
   }
-  document.getElementById("view-theory").innerHTML = html;
+  theoryMount().innerHTML = html;
   if (window.scrollTo) window.scrollTo(0, 0);
 }
 
