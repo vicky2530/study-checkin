@@ -52,7 +52,7 @@
   nav.tabs { display: flex; background: var(--card); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
   nav.tabs button { flex: 1; padding: 13px 4px; border: none; background: none; font-size: 15px; color: var(--muted); cursor: pointer; border-bottom: 3px solid transparent; }
   nav.tabs button.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: bold; }
-  main { max-width: 860px; margin: 0 auto; padding: 16px 12px 60px; }
+  main { width: 100%; padding: 16px 24px 60px; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
   .card h2 { font-size: 18px; color: var(--primary-dark); margin-bottom: 6px; }
   .card h3 { font-size: 16px; margin: 12px 0 6px; color: var(--text); }
@@ -176,6 +176,7 @@
   .dict-row .res.ok { color: var(--green); }
   .dict-row .res.no { color: var(--red); }
   @media (max-width: 600px) {
+    main { padding-left: 12px; padding-right: 12px; }
     header h1 { font-size: 19px; }
     .card { padding: 12px; }
     .word-grid { grid-template-columns: 1fr; }
