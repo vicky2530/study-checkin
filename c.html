@@ -100,6 +100,15 @@
   .feedback.ok { background: #eef7f1; border: 1px solid #bfe0cd; }
   .feedback.bad { background: #fdf1f1; border: 1px solid #f0c9c9; }
   textarea.code-input { min-height: 170px; font-family: Consolas, "Courier New", monospace; font-size: 14px; line-height: 1.5; tab-size: 4; }
+  .paper-head { text-align: center; border-top: 4px solid var(--primary); }
+  .paper-head h2 { font-size: 22px; letter-spacing: 1px; }
+  .paper-meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 22px; margin-top: 8px; font-size: 14px; }
+  .paper-section { border-left: 5px solid var(--primary); }
+  .paper-section h2 { font-size: 19px; }
+  .opt-btn.exam-opt.selected { border-color: var(--primary); background: var(--primary-light); color: var(--primary-dark); font-weight: bold; }
+  textarea.reading-input { min-height: 82px; font-family: Consolas, "Courier New", monospace; font-size: 14px; line-height: 1.5; }
+  .exam-result-item summary { cursor: pointer; font-weight: bold; }
+  .exam-result-item details > div { margin-top: 10px; }
   @media (max-width: 600px) {
     main { padding-left: 12px; padding-right: 12px; }
     header h1 { font-size: 19px; }
@@ -255,8 +264,8 @@ function findTopic(topicId) {
   return null;
 }
 function switchTab(tab) {
-  /* 考试中途点页签 = 退出考试；全模块测试的进度已保存，可断点续做 */
-  if (examState) { stopExamTimers(); if (examState.kind === "full") saveFullProgress(); examState = null; }
+  /* 考试中途点页签 = 退出考试；考试进度已保存，可断点续做 */
+  if (examState) { captureExamAnswers(); saveExamProgress(); stopExamTimers(); examState = null; }
   ["map", "bank", "errors", "prompt", "cheat", "ai"].forEach(function (t) {
     document.getElementById("tab-" + t).classList.toggle("active", t === tab);
     document.getElementById("view-" + t).style.display = t === tab ? "" : "none";
@@ -289,7 +298,7 @@ function renderMap() {
     var fBest = fullBestForModule(mn);
     html += '<div class="card"><h2>' + esc(m.num) + " " + esc(m.title) + '</h2><p class="muted">' + esc(m.desc) + " · 本模块已做对 " + mDone + " / " + mTotal + " 道</p>";
     html += '<p class="muted">模块测试：' + (qRecs.length ? "考过 " + qRecs.length + " 次，最高分 " + qBest + "/100" : "还没考过") + " · 全模块测试本模块最高：" + (fBest ? fBest.correct + "/" + fBest.total : "未考过") + '</p>';
-    html += '<button class="btn" onclick="startModuleTest(' + mn + ')">模块测试（10 题 · 30 分钟）</button>';
+    html += '<button class="btn" onclick="startModuleTest(' + mn + ')">模块测试（15 题 · 60 分钟）</button>';
     m.topics.forEach(function (t) {
       html += '<div class="card" style="background:#fafbff"><div class="topic-head" onclick="toggleTopic(\'' + t.id + '\')"><b>' + esc(t.title) + '</b><span class="muted">' + t.problems.length + ' 道题 · 点击展开讲解</span></div>';
       html += '<div id="topic-' + t.id + '" style="display:none">';
@@ -937,9 +946,9 @@ async function judgeCode(code, sampleIn, sampleOut) {
   }
   return { status: "error", message: "判题出了点问题，再点一次试试" };
 }
-function judgeFeedbackHtml(r) {
+function judgeFeedbackHtml(r, inExam) {
   if (r.status === "ok") return '<div class="feedback ok"><p><b>✓ 判对了</b> 输出和示例一致。</p><pre class="light">' + esc(r.stdout || "（无输出）") + "</pre></div>";
-  if (r.status === "wrong") return '<div class="feedback bad"><p><b>✗ 输出对不上</b> 已记入错题库，改对了再判一次。</p><p class="muted">你的输出：</p><pre class="light">' + esc(r.stdout || "（没有输出）") + '</pre><p class="muted">期望输出：</p><pre class="light">' + esc(r.expected) + "</pre></div>";
+  if (r.status === "wrong") return '<div class="feedback bad"><p><b>✗ 输出对不上</b> ' + (inExam ? "这是自测，不计分，交卷时统一判分。" : "已记入错题库，改对了再判一次。") + '</p><p class="muted">你的输出：</p><pre class="light">' + esc(r.stdout || "（没有输出）") + '</pre><p class="muted">期望输出：</p><pre class="light">' + esc(r.expected) + "</pre></div>";
   if (r.status === "compile") return '<div class="feedback bad"><p><b>编译没通过</b> 看报错最后一行，改完再判。</p><pre class="light">' + esc(r.message) + "</pre></div>";
   if (r.status === "timeout") return '<div class="feedback bad"><p><b>运行超时</b> 跑了 3 秒还没结束，可能死循环了，检查循环条件有没有更新。</p>' + (r.stdout ? '<p class="muted">超时前已输出：</p><pre class="light">' + esc(r.stdout) + "</pre>" : "") + "</div>";
   if (r.status === "offline") return '<div class="feedback bad"><p><b>后端没开</b> 先开后端再判题（运行 python app.py 的那个窗口不能关）。</p></div>';
@@ -983,14 +992,22 @@ async function runJudgeBank(pid) {
 var QUIZ_KEY = "c-quiz-records";
 var FULL_KEY = "c-full-records";
 var FULL_PROG_KEY = "c-full-in-progress";
+var MODULE_PROG_KEY = "c-module-in-progress";
 var FULL_SEED = 20261201;
-var MODULE_TEST_MINUTES = 30;
-var FULL_TEST_MINUTES = 60;
-/* 每套卷的理论题分布（固定）：m1 2, m2 2, m3 1, m4 2, m5 1, m6 1, m7 1 */
-var FULL_THEORY_DIST = { 1: 2, 2: 2, 3: 1, 4: 2, 5: 1, 6: 1, 7: 1 };
-/* 编程题分布：第 1-5 套 m4 2 道、第 6-10 套 m4 1 道、m5 2 道 */
-var FULL_PRAC_DIST_A = { 1: 2, 2: 2, 3: 1, 4: 2, 5: 1, 6: 1, 7: 1 };
-var FULL_PRAC_DIST_B = { 1: 2, 2: 2, 3: 1, 4: 1, 5: 2, 6: 1, 7: 1 };
+/* 试卷题量/分值集中配置：以后学校分布变了，只改这里的数字。
+   全模块：单选 20×2 + 程序阅读 4×5 + 编程 4×10 = 100 分，120 分钟。
+   模块测试：单选 10×2 + 程序阅读 2×10 + 编程 3×20 = 100 分，60 分钟。 */
+var EXAM_PAPER_CONFIG = {
+  full:   { choiceCount: 20, choicePoints: 2, readingCount: 4, readingPoints: 5,  codeCount: 4, codePoints: 10, minutes: 120 },
+  module: { choiceCount: 10, choicePoints: 2, readingCount: 2, readingPoints: 10, codeCount: 3, codePoints: 20, minutes: 60 }
+};
+function paperConfig(kind) { return EXAM_PAPER_CONFIG[kind] || EXAM_PAPER_CONFIG.full; }
+function paperTotalPoints(cfg) {
+  return cfg.choiceCount * cfg.choicePoints + cfg.readingCount * cfg.readingPoints + cfg.codeCount * cfg.codePoints;
+}
+function paperTotalQuestions(cfg) { return cfg.choiceCount + cfg.readingCount + cfg.codeCount; }
+var MODULE_TEST_MINUTES = EXAM_PAPER_CONFIG.module.minutes;
+var FULL_TEST_MINUTES = EXAM_PAPER_CONFIG.full.minutes;
 
 /* ---- 纯函数（无 DOM，可单测；通过 window.C_EXAM 对外暴露） ---- */
 function mulberry32(seed) {
@@ -1012,13 +1029,44 @@ function shuffleSeeded(arr, seed) {
   return a;
 }
 function moduleNumOf(m) { return parseInt(String(m.id).replace("m", ""), 10); }
+/* 程序阅读候选：明确问输出结果、没有附加小问，且正确选项就是干净的输出本身。
+   2026-12-21 核查：严格筛选后 160 道（每模块 20–27 道），足够 10 套×4 且不重复，
+   所以阅读题用手写输出形式，不用退回四选一。 */
+function isReadingQuestion(q) {
+  if (!q || !Array.isArray(q.options) || q.correct == null) return false;
+  var stem = String(q.q || "");
+  var answer = String(q.options[q.correct] || "");
+  if (!/(输出什么|运行结果|输出结果|程序的输出|代码的输出)/.test(stem)) return false;
+  if (/(为什么|有什么问题|怎么改|执行了几次|最后是多少|合法吗|能正常|错在哪|填空|判断|说法|是否|哪一边|几行|分别是什么|有什么区别)/.test(stem)) return false;
+  if (!answer || answer.length > 40) return false;
+  if (/[。；：]/.test(answer)) return false;
+  if (/^(输出|只输出|先打印|结果是|会输出|打印)/.test(answer)) return false;
+  if (/(因为|所以|问题是|应该|可以|需要|错误|正确|最后|循环体|执行|表示|意思是|说明)/.test(answer)) return false;
+  return true;
+}
+/* 阅读题手写输出比对：统一换行、每行去首尾空格、行内连续空格压成一个、去掉空行 */
+function normalizeReadingAnswer(s) {
+  return String(s == null ? "" : s)
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map(function (line) { return line.replace(/[ \t]+/g, " ").replace(/^ | $/g, ""); })
+    .filter(function (line) { return line !== ""; })
+    .join("\n");
+}
+function readingAnswersMatch(actual, expected) {
+  return normalizeReadingAnswer(actual) === normalizeReadingAnswer(expected);
+}
 function collectTheory(moduleNum) {
   var out = [];
   DATA.modules.forEach(function (m) {
     if (moduleNumOf(m) !== moduleNum) return;
     m.topics.forEach(function (t) {
       (t.theory || []).forEach(function (q) {
-        out.push({ kind: "theory", id: q.id, module: moduleNum, topicId: t.id, topicTitle: m.title + " · " + t.title, q: q.q, a: q.a, s: q.s });
+        out.push({
+          kind: "theory", section: "choice", id: q.id, module: moduleNum, topicId: t.id,
+          topicTitle: m.title + " · " + t.title, q: q.q, a: q.a, s: q.s,
+          options: q.options, correct: q.correct, isReading: isReadingQuestion(q)
+        });
       });
     });
   });
@@ -1030,7 +1078,7 @@ function collectPractice(moduleNum) {
     if (moduleNumOf(m) !== moduleNum) return;
     m.topics.forEach(function (t) {
       t.problems.forEach(function (p) {
-        out.push({ kind: "practice", id: p.id, module: moduleNum, topicId: t.id, topicTitle: m.title + " · " + t.title, title: p.title, level: p.level, statement: p.statement, input: p.input, output: p.output, sampleIn: p.sampleIn, sampleOut: p.sampleOut, hint: p.hint, answer: p.answer, analysis: p.analysis, source: p.source });
+        out.push({ kind: "practice", section: "code", id: p.id, module: moduleNum, topicId: t.id, topicTitle: m.title + " · " + t.title, title: p.title, level: p.level, statement: p.statement, input: p.input, output: p.output, sampleIn: p.sampleIn, sampleOut: p.sampleOut, hint: p.hint, answer: p.answer, analysis: p.analysis, source: p.source });
       });
     });
   });
@@ -1045,41 +1093,136 @@ function findQuestionById(id) {
   }
   return null;
 }
-/* 模块测试抽题：5 道理论 + 5 道编程（理论库未满时按实际数量抽） */
+function withSection(q, section) {
+  var copy = {};
+  for (var k in q) copy[k] = q[k];
+  copy.section = section;
+  return copy;
+}
+function orderPaperQuestions(questions) {
+  var rank = { choice: 0, reading: 1, code: 2 };
+  return questions.slice().sort(function (a, b) {
+    return (rank[a.section] == null ? 0 : rank[a.section]) - (rank[b.section] == null ? 0 : rank[b.section]);
+  });
+}
+/* 模块测试抽题：单选 + 程序阅读（手写输出）+ 编程，三大题互不重复 */
 function drawModuleTest(moduleNum, seed) {
+  var cfg = paperConfig("module");
   seed = seed == null ? (Date.now() % 2147483647) : seed;
-  var th = shuffleSeeded(collectTheory(moduleNum), seed).slice(0, 5);
-  var pr = shuffleSeeded(collectPractice(moduleNum), seed + 1).slice(0, 5);
-  return shuffleSeeded(th.concat(pr), seed + 2);
-}
-/* 全模块测试发卷：每个模块的题库用固定种子洗一次，再按套依次切段，10 套零重复 */
-function dealFullSet(setNum) {
-  var questions = [];
-  var mn, s, offset;
-  for (mn = 1; mn <= 7; mn++) {
-    var tBank = shuffleSeeded(collectTheory(mn), FULL_SEED + mn * 1000);
-    offset = 0;
-    for (s = 1; s < setNum; s++) offset += FULL_THEORY_DIST[mn];
-    questions = questions.concat(tBank.slice(offset, offset + FULL_THEORY_DIST[mn]));
+  var theory = collectTheory(moduleNum);
+  var reading = shuffleSeeded(theory.filter(function (q) { return q.isReading; }), seed + 11)
+    .slice(0, cfg.readingCount).map(function (q) { return withSection(q, "reading"); });
+  var readingIds = {};
+  reading.forEach(function (q) { readingIds[q.id] = true; });
+  var choice = shuffleSeeded(theory.filter(function (q) { return !readingIds[q.id]; }), seed)
+    .slice(0, cfg.choiceCount).map(function (q) { return withSection(q, "choice"); });
+  /* 编程 3 道：基础 1 + 进阶 2，难度有梯度；某档不够时从剩余题里补 */
+  var practice = collectPractice(moduleNum);
+  var used = {}, code = [];
+  ["基础", "进阶", "进阶"].slice(0, cfg.codeCount).forEach(function (level, idx) {
+    var pool = shuffleSeeded(practice.filter(function (q) { return q.level === level && !used[q.id]; }), seed + 21 + idx);
+    if (pool.length) { used[pool[0].id] = true; code.push(withSection(pool[0], "code")); }
+  });
+  if (code.length < cfg.codeCount) {
+    shuffleSeeded(practice.filter(function (q) { return !used[q.id]; }), seed + 31)
+      .slice(0, cfg.codeCount - code.length)
+      .forEach(function (q) { code.push(withSection(q, "code")); });
   }
-  var dist = setNum <= 5 ? FULL_PRAC_DIST_A : FULL_PRAC_DIST_B;
-  for (mn = 1; mn <= 7; mn++) {
-    var pBank = shuffleSeeded(collectPractice(mn), FULL_SEED + 777 + mn * 1000);
-    offset = 0;
-    for (s = 1; s < setNum; s++) offset += (s <= 5 ? FULL_PRAC_DIST_A : FULL_PRAC_DIST_B)[mn];
-    questions = questions.concat(pBank.slice(offset, offset + dist[mn]));
-  }
-  return shuffleSeeded(questions, FULL_SEED + setNum * 7919);
+  return orderPaperQuestions(choice.concat(reading, code));
 }
+/* 全模块每套各模块题量：尽量均摊到 7 个模块，余数按套轮转，保证覆盖全部模块 */
+function fullSectionDist(setNum, count) {
+  var dist = {}, mn;
+  var base = Math.floor(count / 7), rem = count % 7;
+  for (mn = 1; mn <= 7; mn++) dist[mn] = base;
+  for (var k = 0; k < rem; k++) dist[((setNum - 1) * rem + k) % 7 + 1]++;
+  return dist;
+}
+/* 全模块测试发卷：10 套固定卷、确定性、套间零重复。
+   阅读题先从干净候选里预留，单选题库排除已预留的阅读题，保证同一题不在两大题重复出现；
+   编程题每套来自 4 个不同模块（轮转覆盖 7 个模块），基础 2 + 进阶 2。 */
 function dealAllFullSets() {
-  var out = [];
-  for (var s = 1; s <= 10; s++) out.push(dealFullSet(s));
-  return out;
+  var cfg = paperConfig("full");
+  var choiceDist = [], readingDist = [], mn, s;
+  for (s = 1; s <= 10; s++) {
+    choiceDist.push(fullSectionDist(s, cfg.choiceCount));
+    readingDist.push(fullSectionDist(s, cfg.readingCount));
+  }
+  var readingBank = {}, choiceBank = {}, practiceBank = {};
+  for (mn = 1; mn <= 7; mn++) {
+    var theory = collectTheory(mn);
+    var readingNeed = 0;
+    readingDist.forEach(function (d) { readingNeed += d[mn]; });
+    var reserved = shuffleSeeded(theory.filter(function (q) { return q.isReading; }), FULL_SEED + mn * 1000 + 17)
+      .slice(0, readingNeed);
+    readingBank[mn] = reserved;
+    var reservedIds = {};
+    reserved.forEach(function (q) { reservedIds[q.id] = true; });
+    choiceBank[mn] = shuffleSeeded(theory.filter(function (q) { return !reservedIds[q.id]; }), FULL_SEED + mn * 1000);
+    practiceBank[mn] = {};
+    ["基础", "进阶"].forEach(function (level, li) {
+      practiceBank[mn][level] = shuffleSeeded(
+        collectPractice(mn).filter(function (q) { return q.level === level; }),
+        FULL_SEED + 777 + mn * 1000 + li * 131);
+    });
+  }
+  var choiceOffset = {}, readingOffset = {}, practiceOffset = {};
+  for (mn = 1; mn <= 7; mn++) {
+    choiceOffset[mn] = 0; readingOffset[mn] = 0;
+    practiceOffset[mn] = { "基础": 0, "进阶": 0 };
+  }
+  var sets = [];
+  for (s = 1; s <= 10; s++) {
+    var choice = [], reading = [], code = [];
+    for (mn = 1; mn <= 7; mn++) {
+      var cn = choiceDist[s - 1][mn];
+      choice = choice.concat(choiceBank[mn].slice(choiceOffset[mn], choiceOffset[mn] + cn)
+        .map(function (q) { return withSection(q, "choice"); }));
+      choiceOffset[mn] += cn;
+      var rn = readingDist[s - 1][mn];
+      reading = reading.concat(readingBank[mn].slice(readingOffset[mn], readingOffset[mn] + rn)
+        .map(function (q) { return withSection(q, "reading"); }));
+      readingOffset[mn] += rn;
+    }
+    for (var slot = 0; slot < cfg.codeCount; slot++) {
+      var pmn = ((s - 1) * cfg.codeCount + slot) % 7 + 1;
+      var level = slot % 2 === 0 ? "基础" : "进阶";
+      var bank = practiceBank[pmn][level];
+      var picked = bank[practiceOffset[pmn][level]++];
+      if (picked) code.push(withSection(picked, "code"));
+    }
+    /* 编程题按基础在前、进阶在后排，难度递进 */
+    code.sort(function (a, b) { return (a.level === "基础" ? 0 : 1) - (b.level === "基础" ? 0 : 1); });
+    sets.push(orderPaperQuestions(choice.concat(reading, code)));
+  }
+  return sets;
 }
+function dealFullSet(setNum) { return dealAllFullSets()[setNum - 1]; }
 function calcScore(judgments, questions, pointsEach) {
   var correct = 0;
   questions.forEach(function (q) { if (judgments[q.id] === true) correct++; });
   return { correct: correct, total: questions.length, score: correct * pointsEach };
+}
+/* 试卷判分汇总：results[qid] = {ok:bool,...}，按三大题分别计分 */
+function calcPaperScore(results, questions, cfg) {
+  var out = {
+    score: 0, correct: 0, total: questions.length,
+    choiceScore: 0, readingScore: 0, codeScore: 0,
+    choiceCorrect: 0, readingCorrect: 0, codeCorrect: 0,
+    choiceTotal: 0, readingTotal: 0, codeTotal: 0
+  };
+  questions.forEach(function (q) {
+    var section = q.section || (q.kind === "practice" ? "code" : "choice");
+    var points = section === "reading" ? cfg.readingPoints : (section === "code" ? cfg.codePoints : cfg.choicePoints);
+    out[section + "Total"]++;
+    if (results[q.id] && results[q.id].ok) {
+      out.correct++;
+      out.score += points;
+      out[section + "Correct"]++;
+      out[section + "Score"] += points;
+    }
+  });
+  return out;
 }
 /* 断点续做：剩余时间 = 保存时剩余 - 刷新间隔；<=0 则过期 */
 function computeResumeRemaining(saved, nowMs) {
@@ -1126,30 +1269,48 @@ window.C_EXAM = {
   mulberry32: mulberry32, shuffleSeeded: shuffleSeeded,
   collectTheory: collectTheory, collectPractice: collectPractice, findQuestionById: findQuestionById,
   drawModuleTest: drawModuleTest, dealFullSet: dealFullSet, dealAllFullSets: dealAllFullSets,
-  calcScore: calcScore, computeResumeRemaining: computeResumeRemaining, aggregateDashboard: aggregateDashboard,
+  calcScore: calcScore, calcPaperScore: calcPaperScore,
+  computeResumeRemaining: computeResumeRemaining, aggregateDashboard: aggregateDashboard,
   buildAiQuestion: buildAiQuestion,
-  FULL_THEORY_DIST: FULL_THEORY_DIST, FULL_PRAC_DIST_A: FULL_PRAC_DIST_A, FULL_PRAC_DIST_B: FULL_PRAC_DIST_B
+  EXAM_PAPER_CONFIG: EXAM_PAPER_CONFIG, paperConfig: paperConfig,
+  paperTotalPoints: paperTotalPoints, paperTotalQuestions: paperTotalQuestions,
+  isReadingQuestion: isReadingQuestion,
+  normalizeReadingAnswer: normalizeReadingAnswer, readingAnswersMatch: readingAnswersMatch,
+  fullSectionDist: fullSectionDist, orderPaperQuestions: orderPaperQuestions
 };
 
-/* ---- 记录读写（只新增 c-quiz-records / c-full-records / c-full-in-progress） ---- */
+/* ---- 记录读写（成绩记录只追加不清旧；续考进度含三大题作答状态） ---- */
 function loadQuizRecords() { try { return JSON.parse(localStorage.getItem(QUIZ_KEY)) || []; } catch (e) { return []; } }
 function saveQuizRecords(r) { localStorage.setItem(QUIZ_KEY, JSON.stringify(r)); }
 function loadFullRecords() { try { return JSON.parse(localStorage.getItem(FULL_KEY)) || []; } catch (e) { return []; } }
 function saveFullRecords(r) { localStorage.setItem(FULL_KEY, JSON.stringify(r)); }
 function loadFullProgress() { try { return JSON.parse(localStorage.getItem(FULL_PROG_KEY)) || null; } catch (e) { return null; } }
 function clearFullProgress() { localStorage.removeItem(FULL_PROG_KEY); }
-function saveFullProgress() {
-  if (!examState || examState.kind !== "full") return;
+function loadModuleProgress() { try { return JSON.parse(localStorage.getItem(MODULE_PROG_KEY)) || null; } catch (e) { return null; } }
+function clearModuleProgress() { localStorage.removeItem(MODULE_PROG_KEY); }
+function saveExamProgress() {
+  if (!examState || examState.submitting) return;
+  captureExamAnswers();
   var remain = Math.max(0, examState.deadline - Date.now());
-  localStorage.setItem(FULL_PROG_KEY, JSON.stringify({
+  var payload = {
+    version: 2,
+    kind: examState.kind,
     set: examState.set,
+    module: examState.module,
     questionIds: examState.questions.map(function (q) { return q.id; }),
-    judgments: examState.judgments,
+    sections: examState.questions.map(function (q) { return q.section; }),
+    answers: examState.answers || {},
+    readingAnswers: examState.readingAnswers || {},
+    codes: examState.codes || {},
+    judgments: examState.judgments || {},
+    answeredCount: examAnsweredCount(examState),
     startedAt: examState.startedAt,
     remainingMs: remain,
     savedAt: Date.now()
-  }));
+  };
+  localStorage.setItem(examState.kind === "full" ? FULL_PROG_KEY : MODULE_PROG_KEY, JSON.stringify(payload));
 }
+function saveFullProgress() { if (examState && examState.kind === "full") saveExamProgress(); }
 function fullBestForModule(moduleNum) {
   var best = null;
   loadFullRecords().forEach(function (r) {
@@ -1165,8 +1326,54 @@ function fmtTime(sec) {
 }
 
 /* ---- 考试运行时状态 ---- */
-var examState = null;       /* {kind:'module'|'full', module/set, questions, judgments, pointsEach, minutes, startedAt, deadline, timerId, saveTimerId} */
-var lastExamResult = null;  /* 交卷后保留，供“记入错题库”用 */
+var examState = null;
+var lastExamResult = null;
+function ensureExamAnswerState(st) {
+  if (!st.answers) st.answers = {};
+  if (!st.readingAnswers) st.readingAnswers = {};
+  if (!st.codes) st.codes = {};
+  if (!st.judgments) st.judgments = {};
+  if (!st.config) st.config = paperConfig(st.kind);
+  if (!st.minutes) st.minutes = st.config.minutes;
+  return st;
+}
+function isCodeAnswered(code) {
+  if (!code) return false;
+  var rest = String(code).split("\n").filter(function (line) {
+    var t = line.trim();
+    return t !== "" && t !== "#include <stdio.h>" && t !== "int main() {" &&
+      t !== "{" && t !== "}" && t !== "return 0;";
+  }).join("\n").trim();
+  return rest !== "";
+}
+function examQuestionAnswered(st, q) {
+  ensureExamAnswerState(st);
+  if (q.section === "reading") return String(st.readingAnswers[q.id] || "").trim() !== "";
+  if (q.section === "code" || q.kind === "practice") return isCodeAnswered(st.codes[q.id]);
+  return st.answers[q.id] != null;
+}
+function examAnsweredCount(st) {
+  if (!st) return 0;
+  return st.questions.filter(function (q) { return examQuestionAnswered(st, q); }).length;
+}
+function captureExamAnswers() {
+  if (!examState || examState.domRendered === false) return;
+  ensureExamAnswerState(examState);
+  examState.questions.forEach(function (q, i) {
+    if (q.section === "reading") {
+      var r = document.getElementById("exam-reading-" + i);
+      if (r) examState.readingAnswers[q.id] = r.value;
+    } else if (q.section === "code" || q.kind === "practice") {
+      var ta = document.getElementById("exam-code-" + i);
+      if (ta) examState.codes[q.id] = ta.value;
+    }
+  });
+}
+function updateExamProgress() {
+  if (!examState) return;
+  var el = document.getElementById("exam-progress");
+  if (el) el.textContent = examAnsweredCount(examState) + " / " + examState.questions.length;
+}
 function stopExamTimers() {
   if (!examState) return;
   if (examState.timerId) clearInterval(examState.timerId);
@@ -1184,49 +1391,125 @@ function showExamView(html) {
   v.innerHTML = html;
   if (window.scrollTo) window.scrollTo(0, 0);
 }
-function backToMap() { stopExamTimers(); examState = null; switchTab("map"); }
-function backToBank(section) { stopExamTimers(); examState = null; bankSection = section || "code"; switchTab("bank"); }
-function examHeadHtml(title, desc) {
-  return '<div class="card"><h2>' + esc(title) + '</h2><p class="muted">' + esc(desc) + '</p><p>剩余时间：<b id="exam-timer">--:--</b></p></div>';
+function backToMap() {
+  if (examState) { captureExamAnswers(); saveExamProgress(); }
+  stopExamTimers(); examState = null; switchTab("map");
+}
+function backToBank(section) {
+  if (examState) { captureExamAnswers(); saveExamProgress(); }
+  stopExamTimers(); examState = null; bankSection = section || "code"; switchTab("bank");
+}
+function examTitle(st) {
+  return st.kind === "module"
+    ? "C语言模块测试 · " + DATA.modules[st.module - 1].title
+    : "C语言全模块测试 · 第" + st.set + "套";
+}
+function examHeadHtml(st) {
+  ensureExamAnswerState(st);
+  var cfg = st.config;
+  return '<div class="card paper-head"><h2>' + esc(examTitle(st)) + '</h2>'
+    + '<div class="paper-meta"><span>满分：<b>' + paperTotalPoints(cfg) + ' 分</b></span>'
+    + '<span>限时：<b>' + cfg.minutes + ' 分钟</b></span>'
+    + '<span>剩余时间：<b id="exam-timer">--:--</b></span>'
+    + '<span>已答：<b id="exam-progress">' + examAnsweredCount(st) + ' / ' + st.questions.length + '</b></span></div>'
+    + '<p class="muted">按学校试卷形式作答：单项选择题点选，程序阅读题手写运行结果，编程题在答题区写代码。交卷后统一判分。</p></div>';
+}
+function examSectionHeadHtml(section, questions, cfg) {
+  var count = questions.filter(function (q) { return q.section === section; }).length;
+  if (!count) return "";
+  var names = { choice: "一、单项选择题", reading: "二、程序阅读题", code: "三、编程题" };
+  var points = section === "choice" ? cfg.choicePoints : (section === "reading" ? cfg.readingPoints : cfg.codePoints);
+  var note = section === "choice" ? "每题只有一个正确答案，点选作答，可改选。"
+    : (section === "reading" ? "读程序，在答题区写出运行结果。" : "在答题区写完整程序，可点“运行判题”自测，交卷时统一真运行判分。");
+  return '<div class="card paper-section"><h2>' + names[section] + '</h2><p class="muted">共 ' + count
+    + ' 题，每题 ' + points + ' 分，共 ' + (count * points) + ' 分。' + note + '</p></div>';
 }
 function examQuestionHtml(q, i) {
+  ensureExamAnswerState(examState);
+  var cfg = examState.config;
+  var points = q.section === "reading" ? cfg.readingPoints : (q.section === "code" ? cfg.codePoints : cfg.choicePoints);
   var html = '<div class="card" style="background:#fafbff">';
-  html += '<p><b>第 ' + (i + 1) + ' 题</b> <span class="badge topic">' + esc(q.topicTitle) + '</span> <span class="badge ' + (q.kind === "theory" ? "basic" : "mid") + '">' + (q.kind === "theory" ? "理论" : "编程") + '</span> <span id="exam-mark-' + i + '"></span></p>';
-  if (q.kind === "theory") {
-    html += "<p>" + esc(q.q) + "</p>";
-    html += '<div class="answer-box" id="exam-ans-' + i + '"><h3>答案</h3><p>' + esc(q.a) + "</p><p class=\"muted\">" + esc(q.s || "") + "</p></div>";
+  html += '<p><b>' + (i + 1) + '.</b> <span class="badge topic">' + esc(q.topicTitle) + '</span>'
+    + '<span class="muted">（' + points + ' 分）</span></p>';
+  if (q.section === "choice") {
+    html += '<p class="theory-q">' + esc(q.q) + '</p>';
+    (q.options || []).forEach(function (opt, j) {
+      var selected = examState.answers[q.id] === j;
+      html += '<button class="opt-btn exam-opt' + (selected ? " selected" : "") + '" id="exam-opt-' + i + '-' + j
+        + '" onclick="chooseExamOption(' + i + ', ' + j + ')">' + "ABCD"[j] + ". " + esc(opt) + "</button>";
+    });
+  } else if (q.section === "reading") {
+    html += '<p class="theory-q">' + esc(q.q) + '</p>';
+    html += '<label>答题区：写出程序运行结果</label><textarea class="reading-input" id="exam-reading-' + i
+      + '" placeholder="在这里写运行结果，每行一个输出" oninput="examReadingInput(' + i + ')">'
+      + esc(examState.readingAnswers[q.id] || "") + "</textarea>";
   } else {
     html += "<p><b>" + esc(q.title) + "</b> " + levelBadge(q.level) + "</p>";
     html += "<p>" + esc(q.statement) + "</p>";
     html += '<p class="muted">输入说明：' + esc(q.input) + "<br>输出说明：" + esc(q.output) + "</p>";
     html += "<pre class=\"light\">示例输入：" + esc(q.sampleIn) + "\n示例输出：" + esc(q.sampleOut) + "</pre>";
-    html += '<label>在这里写代码，点“运行判题”真编译运行，和示例输出比对</label><textarea class="code-input" id="exam-code-' + i + '" onkeydown="codeTabKey(event)">' + esc(CODE_SKELETON) + "</textarea>";
-    html += '<button class="btn small" onclick="runJudgeExam(' + i + ')">运行判题</button>';
+    html += '<label>答题区：在这里写代码</label><textarea class="code-input" id="exam-code-' + i
+      + '" onkeydown="codeTabKey(event)" oninput="examCodeInput(' + i + ')">'
+      + esc(examState.codes[q.id] || CODE_SKELETON) + "</textarea>";
+    html += '<button class="btn small" onclick="runJudgeExam(' + i + ')">运行判题（自测）</button>';
     html += '<div id="exam-judge-result-' + i + '"></div>';
-    html += '<div class="answer-box" id="exam-ans-' + i + '"><h3>参考答案</h3><pre>' + esc(q.answer) + "</pre><h3>解析</h3><p>" + esc(q.analysis) + "</p></div>";
   }
-  html += '<button class="btn small" id="exam-show-' + i + '" onclick="examShowAnswer(' + i + ')">看答案</button>';
-  html += '<span id="exam-judge-' + i + '" style="display:none"> <button class="btn small" onclick="examJudge(' + i + ', true)">我做对了</button> <button class="btn danger small" onclick="examJudge(' + i + ', false)">我做错了</button></span>';
   html += "</div>";
   return html;
 }
 function examQuestionsHtml() {
   var html = "";
-  examState.questions.forEach(function (q, i) { html += examQuestionHtml(q, i); });
+  var lastSection = null;
+  examState.questions.forEach(function (q, i) {
+    if (q.section !== lastSection) {
+      html += examSectionHeadHtml(q.section, examState.questions, examState.config);
+      lastSection = q.section;
+    }
+    html += examQuestionHtml(q, i);
+  });
   return html;
 }
-function examShowAnswer(i) {
-  var box = document.getElementById("exam-ans-" + i);
-  if (box) box.classList.add("open");
-  var b = document.getElementById("exam-show-" + i);
-  if (b) b.style.display = "none";
-  var j = document.getElementById("exam-judge-" + i);
-  if (j) j.style.display = "";
+function chooseExamOption(i, idx) {
+  if (!examState || examState.submitting) return;
+  ensureExamAnswerState(examState);
+  var q = examState.questions[i];
+  if (!q || q.section !== "choice") return;
+  examState.answers[q.id] = idx;
+  (q.options || []).forEach(function (_, j) {
+    var btn = document.getElementById("exam-opt-" + i + "-" + j);
+    if (btn && btn.classList) {
+      if (j === idx) btn.classList.add("selected"); else btn.classList.remove("selected");
+    }
+  });
+  updateExamProgress();
+  saveExamProgress();
 }
-/* 考试点“我做错了”自动记入错题库：题目和正确答案直接带过去，三项分析留空以后再补；
-   判题进来的带上她实际提交的代码（myCode）和错误说明（errorText） */
-function buildExamMistake(q, myCode, errorText) {
+function examReadingInput(i) {
+  if (!examState || examState.submitting) return;
+  ensureExamAnswerState(examState);
+  var q = examState.questions[i];
+  var el = document.getElementById("exam-reading-" + i);
+  if (q && el) examState.readingAnswers[q.id] = el.value;
+  updateExamProgress();
+  saveExamProgress();
+}
+function examCodeInput(i) {
+  if (!examState || examState.submitting) return;
+  ensureExamAnswerState(examState);
+  var q = examState.questions[i];
+  var el = document.getElementById("exam-code-" + i);
+  if (q && el) examState.codes[q.id] = el.value;
+  updateExamProgress();
+  saveExamProgress();
+}
+/* 交卷判错自动记入错题库：选择题记所选项，阅读题记手写输出，编程题记提交代码；
+   examQId 去重，同一套重复考不重复进库，并同步数据库 */
+function buildExamMistake(q, myAnswer, errorText) {
   var isTheory = q.kind === "theory";
+  var correctCode;
+  if (q.section === "reading") correctCode = q.options[q.correct];
+  else if (q.section === "choice" && q.options) correctCode = "ABCD"[q.correct] + ". " + q.options[q.correct];
+  else correctCode = isTheory ? q.a : (q.answer || "");
   return {
     id: "exam-" + q.id + "-" + Date.now(),
     examQId: q.id,
@@ -1237,64 +1520,40 @@ function buildExamMistake(q, myCode, errorText) {
     error: errorText || "测试中做错",
     understanding: "",
     detail: isTheory ? (q.s || "") : (q.analysis || ""),
-    myCode: myCode ? myCode : "（自判做错，未记录自己的答案）",
-    correctCode: isTheory ? q.a : (q.answer || "")
+    myCode: myAnswer ? myAnswer : (q.options ? "（未作答）" : "（自判做错，未记录自己的答案）"),
+    correctCode: correctCode
   };
 }
-function autoAddExamMistake(q, myCode, errorText) {
+function autoAddExamMistake(q, myAnswer, errorText) {
   var list = loadMistakes();
   var exists = list.some(function (m) { return m.examQId === q.id; });
   if (exists) return null;
-  var item = buildExamMistake(q, myCode, errorText);
+  var item = buildExamMistake(q, myAnswer, errorText);
   list.unshift(item);
   saveMistakes(list);
-  postMistakeToDB(item); /* 顺手同步一份进数据库；失败也不影响本地保存 */
+  postMistakeToDB(item);
   return item;
 }
-function examJudge(i, ok, myCode) {
-  if (!examState) return;
-  var q = examState.questions[i];
-  examState.judgments[q.id] = ok;
-  if (!ok) {
-    var added = autoAddExamMistake(q, myCode);
-    if (added) {
-      if (!examState.autoAdded) examState.autoAdded = {};
-      examState.autoAdded[q.id] = added.id;
-    }
-  } else if (examState.autoAdded && examState.autoAdded[q.id]) {
-    /* 刚才点错了“我做错了”，现在改回“我做对了”：把本场刚自动记的那条撤掉 */
-    removeMistakeById(examState.autoAdded[q.id]);
-    delete examState.autoAdded[q.id];
-  }
-  var mark = document.getElementById("exam-mark-" + i);
-  if (mark) {
-    var inLib = !ok && loadMistakes().some(function (m) { return m.examQId === q.id; });
-    mark.textContent = ok ? "✓ 已判：做对了" : ("✗ 已判：做错了" + (inLib ? " · 已记入错题库" : ""));
-    mark.style.color = ok ? "var(--green)" : "var(--red)";
-  }
-  if (examState.kind === "full") saveFullProgress();
-}
-/* 考试里编程题运行判题：判对自动记对、判错自动记错进错题库（带她提交的代码）；
-   后端没开/判题出错不判分；判完露出手动自判按钮，她可以改判 */
+/* 考试中编程题“运行判题”只是自测：显示反馈，不计分、不进错题库，交卷统一判 */
 async function runJudgeExam(i) {
-  if (!examState) return;
+  if (!examState || examState.submitting) return;
+  ensureExamAnswerState(examState);
   var q = examState.questions[i];
   if (!q || q.kind !== "practice") return;
   var ta = document.getElementById("exam-code-" + i);
   var box = document.getElementById("exam-judge-result-" + i);
-  var code = ta ? ta.value : "";
+  var code = ta ? ta.value : (examState.codes[q.id] || "");
+  examState.codes[q.id] = code;
+  updateExamProgress();
+  saveExamProgress();
   if (box) box.innerHTML = '<p class="muted">正在编译运行…</p>';
   var r = await judgeCode(code, q.sampleIn, q.sampleOut);
-  if (box) box.innerHTML = judgeFeedbackHtml(r);
-  if (r.status === "offline" || r.status === "error") return;
-  var j = document.getElementById("exam-judge-" + i);
-  if (j) j.style.display = "";
-  examJudge(i, r.status === "ok", code);
+  if (box) box.innerHTML = judgeFeedbackHtml(r, true);
 }
 function startExamTimer() {
   updateExamTimer();
   examState.timerId = setInterval(function () {
-    if (!examState) return;
+    if (!examState || examState.submitting) return;
     updateExamTimer();
     if (examState.deadline - Date.now() <= 0) submitExam(true);
   }, 1000);
@@ -1304,49 +1563,106 @@ function updateExamTimer() {
   if (!el || !examState) return;
   el.textContent = fmtTime(Math.max(0, examState.deadline - Date.now()) / 1000);
 }
-function restoreJudgedMarks() {
-  examState.questions.forEach(function (q, i) {
-    if (examState.judgments[q.id] === undefined) return;
-    examShowAnswer(i);
-    var ok = examState.judgments[q.id] === true;
-    var mark = document.getElementById("exam-mark-" + i);
-    if (mark) {
-      var inLib = !ok && loadMistakes().some(function (m) { return m.examQId === q.id; });
-      mark.textContent = ok ? "✓ 已判：做对了" : ("✗ 已判：做错了" + (inLib ? " · 已记入错题库" : ""));
-      mark.style.color = ok ? "var(--green)" : "var(--red)";
-    }
+function renderExamPaper() {
+  ensureExamAnswerState(examState);
+  var html = examHeadHtml(examState);
+  html += examQuestionsHtml();
+  html += '<div class="card"><p id="exam-submit-status" class="muted"></p>'
+    + '<button class="btn" id="exam-submit" onclick="submitExam(false)">交卷</button> ';
+  if (examState.kind === "full") {
+    html += '<button class="btn danger" onclick="abandonFullTest()">放弃本次测试</button>';
+  } else {
+    html += '<button class="btn ghost" onclick="backToMap()">退出（进度已保存）</button> '
+      + '<button class="btn danger" onclick="abandonModuleTest()">放弃本次测试</button>';
+  }
+  html += "</div>";
+  showExamView(html);
+  examState.domRendered = true;
+  startExamTimer();
+  examState.saveTimerId = setInterval(function () { if (examState) saveExamProgress(); }, 10000);
+  saveExamProgress();
+}
+function restoreSavedQuestions(saved) {
+  var restored = [];
+  (saved.questionIds || []).forEach(function (id, i) {
+    var q = findQuestionById(id);
+    if (!q) return;
+    var section = (saved.sections || [])[i] || (q.kind === "practice" ? "code" : "choice");
+    restored.push(withSection(q, section));
   });
+  return restored;
+}
+function legacyFullConfig(questions) {
+  var theory = questions.filter(function (q) { return q.kind === "theory"; }).length;
+  var practice = questions.length - theory;
+  return {
+    choiceCount: theory, choicePoints: 5, readingCount: 0, readingPoints: 0,
+    codeCount: practice, codePoints: 5, minutes: 60, legacy: true
+  };
+}
+function makeExamState(kind, idNum, questions, saved, deadline, startedAt, config) {
+  var st = {
+    kind: kind, questions: orderPaperQuestions(questions),
+    answers: (saved && saved.answers) || {},
+    readingAnswers: (saved && saved.readingAnswers) || {},
+    codes: (saved && saved.codes) || {},
+    judgments: (saved && saved.judgments) || {},
+    config: config || paperConfig(kind),
+    startedAt: startedAt, deadline: deadline,
+    timerId: null, saveTimerId: null, submitting: false, domRendered: false
+  };
+  st.minutes = st.config.minutes;
+  if (kind === "full") st.set = idNum; else st.module = idNum;
+  return ensureExamAnswerState(st);
 }
 
 /* ---- 模块测试 ---- */
-function startModuleTest(moduleNum) {
-  var questions = drawModuleTest(moduleNum);
-  var theoryCount = questions.filter(function (q) { return q.kind === "theory"; }).length;
-  examState = {
-    kind: "module", module: moduleNum, questions: questions, judgments: {},
-    pointsEach: 10, minutes: MODULE_TEST_MINUTES,
-    startedAt: Date.now(), deadline: Date.now() + MODULE_TEST_MINUTES * 60000,
-    timerId: null, saveTimerId: null
-  };
-  var html = examHeadHtml("模块测试 · " + DATA.modules[moduleNum - 1].title,
-    "10 道题（理论 5 + 编程 5），每题 10 分，满分 100 分，限时 30 分钟。编程题在答题区写代码点“运行判题”真运行判对错；也可以点“看答案”再点“我做对了 / 我做错了”自判，没判的按错算。");
-  if (theoryCount < 5) html += '<div class="card"><p class="muted">理论题库还没加载完，本次只有 ' + questions.length + ' 道题（理论 ' + theoryCount + ' 道），等理论数据补齐后恢复 10 道题。</p></div>';
-  html += examQuestionsHtml();
-  html += '<div class="card"><button class="btn" onclick="submitExam(false)">交卷</button> <button class="btn ghost" onclick="backToMap()">退出（不保存）</button></div>';
-  showExamView(html);
-  startExamTimer();
+function startModuleTest(moduleNum, forceNew) {
+  var cfg = paperConfig("module");
+  var saved = forceNew ? null : loadModuleProgress();
+  if (forceNew) clearModuleProgress();
+  if (saved && saved.module === moduleNum) {
+    var restored = restoreSavedQuestions(saved);
+    if (restored.length === paperTotalQuestions(cfg)) {
+      var remain = computeResumeRemaining(saved, Date.now());
+      examState = makeExamState("module", moduleNum, restored, saved,
+        Date.now() + remain, saved.startedAt || Date.now(), cfg);
+      if (remain <= 0) { submitExam(true); return; }
+      renderExamPaper();
+      return;
+    }
+    clearModuleProgress();
+  }
+  examState = makeExamState("module", moduleNum, drawModuleTest(moduleNum), null,
+    Date.now() + cfg.minutes * 60000, Date.now(), cfg);
+  renderExamPaper();
+}
+function abandonModuleTest() {
+  if (!confirm("确定放弃本次测试吗？进度会清空。")) return;
+  stopExamTimers();
+  examState = null;
+  clearModuleProgress();
+  switchTab("map");
 }
 
 /* ---- 全模块测试：选卷 / 开考 / 续做 / 放弃 ---- */
 function renderFullHome() {
+  var cfg = paperConfig("full");
   var full = loadFullRecords();
   var prog = loadFullProgress();
-  var html = '<div class="card"><h2>全模块测试 · 选卷</h2><p class="muted">每套 20 题：理论 10 道 + 编程 10 道，每题 5 分，满分 100 分，限时 60 分钟。编程题在答题区写代码点“运行判题”真运行判对错，也可以点“看答案”自判，没判的按错算。10 套卷子题目不重复，进度每 10 秒自动保存，刷新后可以继续。</p><button class="btn ghost" onclick="backToBank(\'full\')">← 返回练习题库</button></div>';
+  var html = '<div class="card"><h2>全模块测试 · 选卷</h2><p class="muted">每套 ' + paperTotalQuestions(cfg)
+    + ' 题：单项选择 ' + cfg.choiceCount + ' 题（每题 ' + cfg.choicePoints + ' 分）+ 程序阅读 ' + cfg.readingCount
+    + ' 题（每题 ' + cfg.readingPoints + ' 分）+ 编程 ' + cfg.codeCount + ' 题（每题 ' + cfg.codePoints
+    + ' 分），满分 ' + paperTotalPoints(cfg) + ' 分，限时 ' + cfg.minutes
+    + ' 分钟。10 套固定卷题目不重复，作答进度自动保存，刷新后可以继续。</p>'
+    + '<button class="btn ghost" onclick="backToBank(\'full\')">← 返回练习题库</button></div>';
   if (prog) {
     var remain = computeResumeRemaining(prog, Date.now());
     if (remain > 0) {
-      var judgedCount = Object.keys(prog.judgments || {}).length;
-      html += '<div class="card"><h2>上次没考完</h2><p>第 ' + prog.set + ' 套，剩余 ' + fmtTime(remain / 1000) + '，已判 ' + judgedCount + ' / 20 题。</p>'
+      var total = (prog.questionIds || []).length || paperTotalQuestions(cfg);
+      var answered = prog.answeredCount != null ? prog.answeredCount : Object.keys(prog.judgments || {}).length;
+      html += '<div class="card"><h2>上次没考完</h2><p>第 ' + prog.set + ' 套，剩余 ' + fmtTime(remain / 1000)
+        + '，已答 ' + answered + ' / ' + total + ' 题。</p>'
         + '<button class="btn" onclick="startFullSet(' + prog.set + ', true)">继续上次测试</button> '
         + '<button class="btn danger" onclick="abandonFullTest()">放弃本次测试</button></div>';
     } else {
@@ -1370,46 +1686,26 @@ function renderFullHome() {
   showExamView(html);
 }
 function startFullSet(setNum, resume) {
+  var cfg = paperConfig("full");
   var saved = resume ? loadFullProgress() : null;
-  var questions = null, judgments = {}, deadline = 0, startedAt = Date.now();
   if (saved && saved.set === setNum) {
-    var restored = [];
-    (saved.questionIds || []).forEach(function (id) { var q = findQuestionById(id); if (q) restored.push(q); });
-    if (restored.length === 20) {
+    var restored = restoreSavedQuestions(saved);
+    var isNewPaper = restored.length === paperTotalQuestions(cfg);
+    var isLegacyPaper = restored.length === 20 && !saved.version;
+    if (isNewPaper || isLegacyPaper) {
       var remain = computeResumeRemaining(saved, Date.now());
-      if (remain <= 0) {
-        /* 续做时已过期：按现有判分直接自动交卷 */
-        examState = { kind: "full", set: setNum, questions: restored, judgments: saved.judgments || {}, pointsEach: 5, minutes: FULL_TEST_MINUTES, startedAt: saved.startedAt || Date.now(), deadline: Date.now(), timerId: null, saveTimerId: null };
-        submitExam(true);
-        return;
-      }
-      questions = restored;
-      judgments = saved.judgments || {};
-      deadline = Date.now() + remain;
-      startedAt = saved.startedAt || Date.now();
+      examState = makeExamState("full", setNum, restored, saved,
+        Date.now() + remain, saved.startedAt || Date.now(),
+        isLegacyPaper ? legacyFullConfig(restored) : cfg);
+      if (remain <= 0) { submitExam(true); return; }
+      renderExamPaper();
+      return;
     }
+    clearFullProgress();
   }
-  if (!questions) {
-    questions = dealFullSet(setNum);
-    judgments = {};
-    deadline = Date.now() + FULL_TEST_MINUTES * 60000;
-    startedAt = Date.now();
-  }
-  examState = {
-    kind: "full", set: setNum, questions: questions, judgments: judgments,
-    pointsEach: 5, minutes: FULL_TEST_MINUTES,
-    startedAt: startedAt, deadline: deadline, timerId: null, saveTimerId: null
-  };
-  var html = examHeadHtml("全模块测试 · 第 " + setNum + " 套",
-    "20 道题（理论 10 + 编程 10），每题 5 分，满分 100 分，限时 60 分钟。编程题在答题区写代码点“运行判题”真运行判对错；也可以点“看答案”再点“我做对了 / 我做错了”自判，没判的按错算。进度每 10 秒自动保存，刷新后可以继续。");
-  if (questions.length < 20) html += '<div class="card"><p class="muted">理论题库还没加载完，本次只有 ' + questions.length + ' 道题，等理论数据补齐后恢复 20 道题。</p></div>';
-  html += examQuestionsHtml();
-  html += '<div class="card"><button class="btn" onclick="submitExam(false)">交卷</button> <button class="btn danger" onclick="abandonFullTest()">放弃本次测试</button></div>';
-  showExamView(html);
-  restoreJudgedMarks();
-  startExamTimer();
-  examState.saveTimerId = setInterval(function () { if (examState && examState.kind === "full") saveFullProgress(); }, 10000);
-  saveFullProgress();
+  examState = makeExamState("full", setNum, dealFullSet(setNum), null,
+    Date.now() + cfg.minutes * 60000, Date.now(), cfg);
+  renderExamPaper();
 }
 function abandonFullTest() {
   if (!confirm("确定放弃本次测试吗？进度会清空。")) return;
@@ -1420,49 +1716,185 @@ function abandonFullTest() {
 }
 
 /* ---- 交卷与成绩 ---- */
-function submitExam(auto) {
-  if (!examState) return;
+function setSubmitUi(text, disabled) {
+  var btn = document.getElementById("exam-submit");
+  if (btn) { btn.disabled = !!disabled; btn.textContent = disabled ? "判题中…" : "交卷"; }
+  var status = document.getElementById("exam-submit-status");
+  if (status) status.textContent = text || "";
+}
+async function submitExam(auto) {
+  if (!examState || examState.submitting) return;
+  ensureExamAnswerState(examState);
+  captureExamAnswers();
+  var unanswered = examState.questions.length - examAnsweredCount(examState);
+  if (!auto && unanswered > 0 && !confirm("还有 " + unanswered + " 题没答，确定交卷吗？")) return;
+  var st = examState;
+  var remainingAtSubmit = Math.max(0, st.deadline - Date.now());
+  st.submitting = true;
   stopExamTimers();
-  var st = examState; examState = null;
-  var res = calcScore(st.judgments, st.questions, st.pointsEach);
+  setSubmitUi("判题中…", true);
+  var results = {};
+  var codeQuestions = st.questions.filter(function (q) { return q.section === "code" || q.kind === "practice"; });
+  var judgedCode = 0;
+  for (var i = 0; i < st.questions.length; i++) {
+    var q = st.questions[i];
+    var hasActualAnswer = examQuestionAnswered(st, q);
+    if (!hasActualAnswer && st.judgments[q.id] != null) {
+      /* 旧版续考只有自判记录、没有作答内容时，沿用旧判分，不把已判题误判成未答 */
+      results[q.id] = { ok: st.judgments[q.id] === true, status: "legacy" };
+      continue;
+    }
+    if (q.section === "choice") {
+      var chosen = st.answers[q.id];
+      results[q.id] = { ok: chosen != null && chosen === q.correct, status: chosen == null ? "empty" : "answered", chosen: chosen };
+    } else if (q.section === "reading") {
+      var written = st.readingAnswers[q.id] || "";
+      results[q.id] = {
+        ok: String(written).trim() !== "" && readingAnswersMatch(written, q.options[q.correct]),
+        status: String(written).trim() === "" ? "empty" : "answered",
+        stdout: written, expected: q.options[q.correct]
+      };
+    } else {
+      var code = st.codes[q.id] || "";
+      if (!isCodeAnswered(code)) {
+        results[q.id] = { ok: false, status: "empty", stdout: "", expected: q.sampleOut, code: code };
+      } else {
+        judgedCode++;
+        setSubmitUi("判题中…编程题 " + judgedCode + " / " + codeQuestions.length, true);
+        var r = await judgeCode(code, q.sampleIn, q.sampleOut);
+        if (r.status === "offline" || r.status === "error") {
+          /* 后端没开不能把编程题判错：取消本次交卷，恢复作答状态，先开后端再交 */
+          st.submitting = false;
+          st.deadline = Date.now() + Math.max(remainingAtSubmit, 60000);
+          examState = st;
+          renderExamPaper();
+          setSubmitUi("后端没开，交卷未完成：先开后端，再点交卷。", false);
+          return;
+        }
+        results[q.id] = {
+          ok: r.status === "ok", status: r.status,
+          stdout: r.stdout || "", expected: q.sampleOut,
+          message: r.message || "", code: code
+        };
+      }
+    }
+  }
+  st.results = results;
+  st.questions.forEach(function (q) { st.judgments[q.id] = !!(results[q.id] && results[q.id].ok); });
+  var res = calcPaperScore(results, st.questions, st.config);
+  /* 错题统一在交卷后进错题库（去重 + 同步数据库） */
+  st.questions.forEach(function (q) {
+    if (results[q.id] && results[q.id].ok) return;
+    var myAnswer = "";
+    if (q.section === "choice") {
+      var chosen = st.answers[q.id];
+      myAnswer = chosen == null ? "（未作答）" : "ABCD"[chosen] + ". " + q.options[chosen];
+    } else if (q.section === "reading") {
+      myAnswer = String(st.readingAnswers[q.id] || "").trim() ? st.readingAnswers[q.id] : "（未作答）";
+    } else {
+      myAnswer = st.codes[q.id] || "（未作答）";
+    }
+    autoAddExamMistake(q, myAnswer, "考试答错");
+  });
   var timeUsedSec = Math.min(Math.round((Date.now() - st.startedAt) / 1000), st.minutes * 60);
   var dateStr = new Date().toISOString().slice(0, 10);
+  var record = {
+    date: dateStr, score: res.score, correct: res.correct, total: st.questions.length,
+    timeUsed: fmtTime(timeUsedSec),
+    choiceScore: res.choiceScore, readingScore: res.readingScore, codeScore: res.codeScore
+  };
   if (st.kind === "module") {
+    record.module = st.module;
     var recs = loadQuizRecords();
-    recs.push({ module: st.module, date: dateStr, score: res.score, correct: res.correct, total: st.questions.length, timeUsed: fmtTime(timeUsedSec) });
+    recs.push(record);
     saveQuizRecords(recs);
+    clearModuleProgress();
   } else {
     var byModule = {};
     st.questions.forEach(function (q) {
       var k = "m" + q.module;
       if (!byModule[k]) byModule[k] = { correct: 0, total: 0 };
       byModule[k].total++;
-      if (st.judgments[q.id] === true) byModule[k].correct++;
+      if (results[q.id] && results[q.id].ok) byModule[k].correct++;
     });
+    record.set = st.set;
+    record.byModule = byModule;
     var frecs = loadFullRecords();
-    frecs.push({ set: st.set, date: dateStr, score: res.score, correct: res.correct, total: st.questions.length, timeUsed: fmtTime(timeUsedSec), byModule: byModule });
+    frecs.push(record);
     saveFullRecords(frecs);
     clearFullProgress();
   }
-  lastExamResult = { questions: st.questions, judgments: st.judgments };
+  lastExamResult = {
+    questions: st.questions, judgments: st.judgments, results: results,
+    answers: st.answers, readingAnswers: st.readingAnswers, codes: st.codes, config: st.config
+  };
+  examState = null;
   showExamView(examResultHtml(st, res, auto, timeUsedSec));
 }
 function examResultHtml(st, res, auto, timeUsedSec) {
-  var title = st.kind === "module" ? "模块测试成绩 · " + DATA.modules[st.module - 1].title : "全模块测试成绩 · 第 " + st.set + " 套";
-  var html = '<div class="card"><h2>' + esc(title) + '</h2><p>' + (auto ? "时间到，已自动交卷。" : "已交卷。") + '</p>'
-    + "<p>得分：<b>" + res.score + " / " + (res.total * st.pointsEach) + " 分</b>，做对 " + res.correct + " / " + res.total + " 题，用时 " + fmtTime(timeUsedSec) + "。</p>";
+  var cfg = st.config;
+  var html = '<div class="card paper-head"><h2>' + esc(examTitle(st)) + ' · 成绩</h2><p>'
+    + (auto ? "时间到，已自动交卷。" : "已交卷。") + '</p>'
+    + "<p>总分：<b>" + res.score + " / " + paperTotalPoints(cfg) + " 分</b>，做对 " + res.correct + " / " + res.total
+    + " 题，用时 " + fmtTime(timeUsedSec) + "。</p>"
+    + '<div class="paper-meta"><span>单项选择：<b>' + res.choiceScore + " / " + (res.choiceTotal * cfg.choicePoints)
+    + " 分</b>（对 " + res.choiceCorrect + "/" + res.choiceTotal + "）</span>";
+  if (res.readingTotal) {
+    html += '<span>程序阅读：<b>' + res.readingScore + " / " + (res.readingTotal * cfg.readingPoints)
+      + " 分</b>（对 " + res.readingCorrect + "/" + res.readingTotal + "）</span>";
+  }
+  html += '<span>编程题：<b>' + res.codeScore + " / " + (res.codeTotal * cfg.codePoints)
+    + " 分</b>（对 " + res.codeCorrect + "/" + res.codeTotal + "）</span></div>";
   if (st.kind === "full") html += '<button class="btn" onclick="renderFullHome()">再考一套</button>';
-  else html += '<button class="btn" onclick="startModuleTest(' + st.module + ')">再考一次</button>';
+  else html += '<button class="btn" onclick="startModuleTest(' + st.module + ', true)">再考一次</button>';
   html += st.kind === "full"
     ? ' <button class="btn ghost" onclick="backToBank(\'full\')">返回练习题库</button></div>'
     : ' <button class="btn ghost" onclick="backToMap()">返回模块地图</button></div>';
+  var lastSection = null;
   st.questions.forEach(function (q, i) {
-    var ok = st.judgments[q.id] === true;
-    html += '<div class="card"><p><b>第 ' + (i + 1) + ' 题</b> ' + (ok ? '<span class="done-mark">✓ 做对了</span>' : '<span style="color:var(--red);font-weight:bold">✗ 做错了 / 没判</span>') + ' <span class="badge topic">' + esc(q.topicTitle) + "</span></p>";
-    if (q.kind === "theory") {
-      html += "<p>" + esc(q.q) + "</p><h3>答案</h3><p>" + esc(q.a) + "</p><p class=\"muted\">" + esc(q.s || "") + "</p>";
+    if (q.section !== lastSection) {
+      html += examSectionHeadHtml(q.section, st.questions, cfg);
+      lastSection = q.section;
+    }
+    var result = (st.results || {})[q.id] || {};
+    var ok = !!result.ok;
+    var points = q.section === "reading" ? cfg.readingPoints : (q.section === "code" ? cfg.codePoints : cfg.choicePoints);
+    html += '<div class="card exam-result-item"><details><summary>' + (i + 1) + ". "
+      + (ok ? '<span class="done-mark">✓ 做对了</span>' : '<span style="color:var(--red)">✗ 做错了</span>')
+      + "（" + (ok ? points : 0) + " / " + points + " 分） "
+      + '<span class="badge topic">' + esc(q.topicTitle) + "</span></summary><div>";
+    if (q.section === "choice") {
+      var chosen = st.answers[q.id];
+      html += '<p class="theory-q">' + esc(q.q) + "</p>";
+      (q.options || []).forEach(function (opt, j) {
+        var cls = "opt-btn";
+        if (j === q.correct) cls += " right";
+        else if (j === chosen) cls += " wrong";
+        html += '<button class="' + cls + '" disabled>' + "ABCD"[j] + ". " + esc(opt)
+          + (j === chosen ? "（你选的）" : "") + "</button>";
+      });
+      if (chosen == null) html += '<p style="color:var(--red)">你没有作答。</p>';
+      html += "<p><b>正确答案：" + "ABCD"[q.correct] + ". " + esc(q.options[q.correct]) + "</b></p>"
+        + '<p class="muted">解析：' + esc(q.s || q.a || "") + "</p>";
+    } else if (q.section === "reading") {
+      html += '<p class="theory-q">' + esc(q.q) + "</p>"
+        + "<h3>你写的运行结果</h3><pre class=\"light\">" + esc(st.readingAnswers[q.id] || "（未作答）") + "</pre>"
+        + "<h3>正确运行结果</h3><pre class=\"light\">" + esc(q.options[q.correct]) + "</pre>"
+        + '<p class="muted">解析：' + esc(q.s || q.a || "") + "</p>";
     } else {
-      html += "<p><b>" + esc(q.title) + "</b></p><p>" + esc(q.statement) + "</p><h3>参考答案</h3><pre>" + esc(q.answer) + "</pre><h3>解析</h3><p>" + esc(q.analysis) + "</p>";
+      html += "<p><b>" + esc(q.title) + "</b></p><p>" + esc(q.statement) + "</p>"
+        + "<h3>你的代码</h3><pre>" + esc(st.codes[q.id] || "（未作答）") + "</pre>";
+      if (result.status === "compile") {
+        html += "<h3>编译报错</h3><pre class=\"light\">" + esc(result.message || "") + "</pre>";
+      } else if (result.status === "timeout") {
+        html += "<h3>运行结果</h3><p>运行超时，可能死循环了。</p>"
+          + (result.stdout ? "<pre class=\"light\">" + esc(result.stdout) + "</pre>" : "");
+      } else {
+        html += "<h3>你的输出</h3><pre class=\"light\">" + esc(result.stdout || "（没有输出）") + "</pre>";
+      }
+      html += "<h3>示例输出</h3><pre class=\"light\">" + esc(q.sampleOut) + "</pre>"
+        + "<h3>参考答案</h3><pre>" + esc(q.answer) + "</pre>"
+        + "<h3>解析</h3><p>" + esc(q.analysis) + "</p>";
     }
     if (!ok) {
       var inLib = loadMistakes().some(function (m) { return m.examQId === q.id; });
@@ -1470,20 +1902,31 @@ function examResultHtml(st, res, auto, timeUsedSec) {
         ? '<button class="btn small" onclick="goToMistakeByQ(\'' + q.id + '\')">已在错题库 ✓ 去看看</button>'
         : '<button class="btn danger small" onclick="addExamMistake(' + i + ')">记入错题库</button>';
     }
-    html += "</div>";
+    html += "</div></details></div>";
   });
   return html;
 }
-/* 错题一键进错题库：预填题目、所属知识点和正确答案，三项分析由用户自己填 */
+/* 结果页手动记错题的兜底入口（正常交卷已自动进库） */
 function addExamMistake(i) {
   if (!lastExamResult) return;
   var q = lastExamResult.questions[i];
+  var myAnswer = "";
+  if (q.section === "choice") {
+    var chosen = lastExamResult.answers[q.id];
+    myAnswer = chosen == null ? "（未作答）" : "ABCD"[chosen] + ". " + q.options[chosen];
+  } else if (q.section === "reading") {
+    myAnswer = lastExamResult.readingAnswers[q.id] || "（未作答）";
+  } else {
+    myAnswer = lastExamResult.codes[q.id] || "";
+  }
   openMistakeModal({
     title: q.kind === "theory" ? q.q : q.title,
     topic: q.topicTitle,
-    error: "", understanding: "", detail: "",
-    myCode: "",
-    correctCode: q.kind === "theory" ? q.a + (q.s ? "\n解析：" + q.s : "") : q.answer
+    error: "", understanding: "", detail: q.kind === "theory" ? (q.s || "") : (q.analysis || ""),
+    myCode: myAnswer,
+    correctCode: q.section === "reading" ? q.options[q.correct]
+      : (q.section === "choice" && q.options ? "ABCD"[q.correct] + ". " + q.options[q.correct]
+      : (q.kind === "theory" ? q.a : q.answer))
   });
 }
 
@@ -1493,7 +1936,11 @@ function fullTestCardHtml() {
   var doneSets = {};
   full.forEach(function (r) { doneSets[r.set] = true; });
   var count = Object.keys(doneSets).length;
-  return '<div class="card daily-card"><h2>全模块测试</h2><p>10 套固定卷子，每套 20 题（理论 10 + 编程 10），满分 100 分，限时 60 分钟。已考过 ' + count + ' / 10 套。</p><button class="btn" onclick="renderFullHome()">选一套开始考</button></div>';
+  var cfg = paperConfig("full");
+  return '<div class="card daily-card"><h2>全模块测试</h2><p>10 套固定卷子，每套 ' + paperTotalQuestions(cfg)
+    + ' 题（单项选择 ' + cfg.choiceCount + ' + 程序阅读 ' + cfg.readingCount + ' + 编程 ' + cfg.codeCount
+    + '），满分 ' + paperTotalPoints(cfg) + ' 分，限时 ' + cfg.minutes + ' 分钟。已考过 ' + count
+    + ' / 10 套。</p><button class="btn" onclick="renderFullHome()">选一套开始考</button></div>';
 }
 function goToMistake(id) {
   mistakeFilter = "all";
