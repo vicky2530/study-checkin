@@ -9,9 +9,9 @@
 
 body {
   position: relative;
-  max-width: 720px;
-  margin: 0 auto;
-  padding: 24px 20px 48px;
+  width: 100%;
+  margin: 0;
+  padding: 24px 24px 48px;
   font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
   background: #f4f5fb;
   color: #33334d;
@@ -582,6 +582,7 @@ body.dark-mode #timer-toggle {
 }
 
 @media (max-width: 480px) {
+  body { padding-left: 12px; padding-right: 12px; }
   .timer-display { grid-template-columns: 1fr; }
   .timer-actions button { flex: 1; min-width: 0; }
 }
