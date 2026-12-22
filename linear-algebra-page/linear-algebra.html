@@ -203,7 +203,8 @@ function deferRender(fn) {
 /* ---------- 问 AI：调本机后端（Flask /api/chat），与 C 语言页同一套 ---------- */
 var AI_API = "http://127.0.0.1:5000/api/chat";
 var AI_HISTORY_KEY = "la-ai-history";
-var aiImageData = null; /* 当前贴上/上传的图片（base64），问完一次就清掉 */
+var aiImageData = null; /* 当前贴上/上传的图片（base64），问完保留，下次提问还带上；点「清空」或「移除图片」才去掉，换新图直接替换 */
+var aiQuestionDraft = ""; /* 问题框文字，问完保留可改了再问；点「清空」才去掉，切页签回来还在 */
 var AI_TEACHER_PREFIX = "你是一位耐心细致的线性代数老师，正在教一个零基础的大一新生。回答要简单直接、少用术语，概念先讲清楚再给推导或例题，步骤写清楚。只回答线性代数相关的问题。问题：";
 function buildAiQuestion(q) { return AI_TEACHER_PREFIX + String(q == null ? "" : q).trim(); }
 function loadAiHistory() { try { return JSON.parse(localStorage.getItem(AI_HISTORY_KEY)) || []; } catch (e) { return []; } }
@@ -213,11 +214,11 @@ function renderAI() {
     + '<p class="muted">遇到不会的概念、看不懂的题、不知道怎么推导，直接问，文字或截图都行。不用切到别的地方，答案就是模型现场给你的。</p>'
     + '<p class="muted">注意：这个功能只在你电脑上能用，而且要先开着后端（运行 python app.py 的那个 cmd 窗口不能关）。在别人电脑或手机上打开这个页面是问不了的。</p></div>'
     + '<div class="card"><label>你的问题</label>'
-    + '<textarea id="ai-q" onpaste="aiPaste(event)" placeholder="比如：矩阵乘法为什么不满足交换律？也可以直接把题目截图粘贴进来，再问问题。"></textarea>'
+    + '<textarea id="ai-q" onpaste="aiPaste(event)" oninput="aiQuestionDraft=this.value" placeholder="比如：矩阵乘法为什么不满足交换律？也可以直接把题目截图粘贴进来，再问问题。">' + esc(aiQuestionDraft) + '</textarea>'
     + '<div><button class="btn" id="ai-ask" onclick="askAI()">问模型</button> <button class="btn ghost" onclick="clearAiBox()">清空</button> <span class="muted" id="ai-status"></span></div>'
-    + '<div style="margin-top:8px"><button class="btn ghost small" onclick="document.getElementById(\'ai-file\').click()">上传图片</button> <button class="btn ghost small" id="ai-remove-img" style="display:none" onclick="aiRemoveImage()">移除图片</button> <span class="muted">截图后点进问题框按 Ctrl+V 也能粘贴图片；图片只跟着这一次问题走，问完就清掉。</span></div>'
+    + '<div style="margin-top:8px"><button class="btn ghost small" onclick="document.getElementById(\'ai-file\').click()">上传图片</button> <button class="btn ghost small" id="ai-remove-img" style="display:' + (aiImageData ? '' : 'none') + '" onclick="aiRemoveImage()">移除图片</button> <span class="muted">截图后点进问题框按 Ctrl+V 也能粘贴图片；图片会一直留着，下次提问还会带上这张图，点「清空」或「移除图片」才去掉，换新图会直接替换旧图。问题文字问完也留着，可以改了再问。</span></div>'
     + '<input type="file" id="ai-file" accept="image/*" style="display:none" onchange="aiFileChanged(this)">'
-    + '<div><img id="ai-preview" style="display:none;max-width:100%;margin-top:8px;border:1px solid var(--border);border-radius:8px" alt="图片预览"></div>'
+    + '<div><img id="ai-preview"' + (aiImageData ? ' src="' + esc(aiImageData) + '"' : '') + ' style="display:' + (aiImageData ? '' : 'none') + ';max-width:100%;margin-top:8px;border:1px solid var(--border);border-radius:8px" alt="图片预览"></div>'
     + '<p class="muted">点下面这些也可以直接问：</p><div>'
     + '<span class="chip" onclick="askAiExample(this)">矩阵乘法为什么不满足交换律？</span>'
     + '<span class="chip" onclick="askAiExample(this)">矩阵转置有什么性质？</span>'
@@ -239,9 +240,10 @@ function aiHistoryInner(hist) {
   }
   return html;
 }
-function askAiExample(el) { document.getElementById("ai-q").value = el.textContent; askAI(); }
+function askAiExample(el) { aiQuestionDraft = el.textContent; document.getElementById("ai-q").value = el.textContent; askAI(); }
 function clearAiBox() {
   aiRemoveImage();
+  aiQuestionDraft = "";
   document.getElementById("ai-q").value = "";
   document.getElementById("ai-answer").textContent = "还没有回答。先在上面输入问题，再点「问模型」。";
   document.getElementById("ai-status").textContent = "";
@@ -301,6 +303,7 @@ async function askAI() {
   var ansEl = document.getElementById("ai-answer");
   var stEl = document.getElementById("ai-status");
   var q = qEl ? qEl.value.trim() : "";
+  if (qEl) aiQuestionDraft = qEl.value; /* 问完问题文字保留，可改了再问；点「清空」才去掉 */
   var hasImg = !!aiImageData;
   if (!q && !hasImg) { if (stEl) stEl.textContent = "先输入问题，或贴一张图再问。"; return; }
   var sendQ = q || "请看这张图，帮我检查一下，有问题就指出来，并告诉我怎么改。";
@@ -318,7 +321,7 @@ async function askAI() {
     saveAiHistory(hist);
     var hEl = document.getElementById("ai-history");
     if (hEl) hEl.innerHTML = aiHistoryInner(loadAiHistory());
-    aiRemoveImage(); /* 图片只跟着这一次问题走，问完就清掉 */
+    /* 图片和问题文字问完都保留，下次提问默认还带这张图；手动点「清空」或「移除图片」才去掉 */
   } catch (e) {
     if (ansEl) ansEl.textContent = "连不上后端。先检查这 3 件：\n1. 后端窗口还开着吗？运行 python app.py 的那个 cmd 窗口不能关。\n2. 这个页面要在开着后端的同一台电脑上打开。\n3. 后端启动时有没有显示 Running on http://127.0.0.1:5000？";
     if (stEl) stEl.textContent = "没连上。";
