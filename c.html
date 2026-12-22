@@ -877,7 +877,7 @@ var AI_API = "http://127.0.0.1:5000/api/chat";
 var MISTAKES_API = "http://127.0.0.1:5000/api/mistakes";
 var RUN_API = "http://127.0.0.1:5000/api/run";
 var AI_HISTORY_KEY = "c-ai-history";
-var aiImageData = null; /* 当前贴上/上传的图片（base64），问完一次就清掉 */
+var aiImageData = null; /* 当前贴上/上传的图片（base64），问完不清，手动点「清空」/「移除图片」或换新图才去掉 */
 var AI_TEACHER_PREFIX = "你是一位耐心细致的C语言老师，正在教一个零基础的大一新生。回答要简单直接、少用术语，概念先讲清楚再给代码，代码尽量短，能举小例子就举小例子。只回答C语言相关的问题。问题：";
 function buildAiQuestion(q) { return AI_TEACHER_PREFIX + String(q == null ? "" : q).trim(); }
 function loadAiHistory() { try { return JSON.parse(localStorage.getItem(AI_HISTORY_KEY)) || []; } catch (e) { return []; } }
@@ -889,9 +889,9 @@ function renderAI() {
     + '<div class="card"><label>你的问题</label>'
     + '<textarea id="ai-q" onpaste="aiPaste(event)" placeholder="比如：for 循环和 while 循环有什么区别？也可以直接把截图粘贴进来，再问问题。"></textarea>'
     + '<div><button class="btn" id="ai-ask" onclick="askAI()">问模型</button> <button class="btn ghost" onclick="clearAiBox()">清空</button> <span class="muted" id="ai-status"></span></div>'
-    + '<div style="margin-top:8px"><button class="btn ghost small" onclick="document.getElementById(\'ai-file\').click()">上传图片</button> <button class="btn ghost small" id="ai-remove-img" style="display:none" onclick="aiRemoveImage()">移除图片</button> <span class="muted">截图后点进问题框按 Ctrl+V 也能粘贴图片；图片只跟着这一次问题走，问完就清掉。</span></div>'
+    + '<div style="margin-top:8px"><button class="btn ghost small" onclick="document.getElementById(\'ai-file\').click()">上传图片</button> <button class="btn ghost small" id="ai-remove-img" style="' + (aiImageData ? '' : 'display:none') + '" onclick="aiRemoveImage()">移除图片</button> <span class="muted">截图后点进问题框按 Ctrl+V 也能粘贴图片；图片会一直留着，下次提问还会带上，点「清空」或「移除图片」才去掉。</span></div>'
     + '<input type="file" id="ai-file" accept="image/*" style="display:none" onchange="aiFileChanged(this)">'
-    + '<div><img id="ai-preview" style="display:none;max-width:100%;margin-top:8px;border:1px solid var(--border);border-radius:8px" alt="图片预览"></div>'
+    + '<div><img id="ai-preview"' + (aiImageData ? ' src="' + aiImageData + '"' : '') + ' style="' + (aiImageData ? '' : 'display:none;') + 'max-width:100%;margin-top:8px;border:1px solid var(--border);border-radius:8px" alt="图片预览"></div>'
     + '<p class="muted">点下面这些也可以直接问：</p><div>'
     + '<span class="chip" onclick="askAiExample(this)">for 循环和 while 循环有什么区别？</span>'
     + '<span class="chip" onclick="askAiExample(this)">为什么 scanf 要加 &amp;？</span>'
@@ -991,7 +991,7 @@ async function askAI() {
     saveAiHistory(hist);
     var hEl = document.getElementById("ai-history");
     if (hEl) hEl.innerHTML = aiHistoryInner(loadAiHistory());
-    aiRemoveImage(); /* 图片只跟着这一次问题走，问完就清掉 */
+    /* 图片和问题框文字都留着，可改了再问；手动点「清空」/「移除图片」才清 */
   } catch (e) {
     if (ansEl) ansEl.textContent = "连不上后端。先检查这 3 件：\n1. 后端窗口还开着吗？运行 python app.py 的那个 cmd 窗口不能关。\n2. 这个页面要在开着后端的同一台电脑上打开。\n3. 后端启动时有没有显示 Running on http://127.0.0.1:5000？";
     if (stEl) stEl.textContent = "没连上。";
