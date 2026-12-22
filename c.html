@@ -82,6 +82,19 @@
   table.cheat th, table.cheat td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: top; }
   table.cheat th { background: var(--primary-light); color: var(--primary-dark); }
   table.cheat td code { font-family: monospace; background: #f0f1f8; padding: 0 4px; border-radius: 4px; }
+  .ascii-wrap { overflow-x: auto; }
+  table.ascii { width: 100%; min-width: 680px; border-collapse: collapse; font-size: 13px; margin: 8px 0; }
+  table.ascii th, table.ascii td { border: 1px solid var(--border); padding: 4px 6px; text-align: center; }
+  table.ascii th { background: var(--primary-light); color: var(--primary-dark); }
+  table.ascii td.ascii-char { font-family: Consolas, "Courier New", monospace; font-weight: bold; }
+  table.ascii td.ascii-digit { background: #e3f2e9; }
+  table.ascii td.ascii-upper { background: #e8eaf6; }
+  table.ascii td.ascii-lower { background: #fbf1dd; }
+  table.ascii td.ascii-ctrl { color: var(--muted); }
+  .ascii-legend span { display: inline-block; padding: 2px 10px; border-radius: 20px; font-size: 13px; margin: 0 6px 6px 0; border: 1px solid var(--border); }
+  .ascii-legend .lg-digit { background: #e3f2e9; }
+  .ascii-legend .lg-upper { background: #e8eaf6; }
+  .ascii-legend .lg-lower { background: #fbf1dd; }
   details { margin: 8px 0; }
   .ai-answer { white-space: pre-wrap; word-break: break-word; background: #f6f7fd; border: 1px solid var(--border); border-radius: 8px; padding: 12px; min-height: 60px; font-size: 14px; }
   .chip { display: inline-block; padding: 5px 10px; border: 1px solid var(--border); border-radius: 20px; background: #fff; color: var(--primary-dark); font-size: 13px; cursor: pointer; margin: 0 6px 6px 0; }
@@ -909,6 +922,41 @@ function copyPrompt() {
 }
 
 /* ---------- 速查表 ---------- */
+/* ASCII 表：数据由代码生成，0~127 不手打、不会错位 */
+function asciiCharName(n) {
+  var ctrl = ["NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "BEL", "BS", "HT", "LF", "VT", "FF", "CR", "SO", "SI",
+    "DLE", "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM", "SUB", "ESC", "FS", "GS", "RS", "US"];
+  if (n < 32) return ctrl[n];
+  if (n === 32) return "Space 空格";
+  if (n === 127) return "DEL";
+  return String.fromCharCode(n);
+}
+function asciiCellClass(n) {
+  if (n >= 48 && n <= 57) return "ascii-digit";
+  if (n >= 65 && n <= 90) return "ascii-upper";
+  if (n >= 97 && n <= 122) return "ascii-lower";
+  if (n < 32 || n === 127) return "ascii-ctrl";
+  return "";
+}
+function buildAsciiTable() {
+  /* 四组并排：0~31 / 32~63 / 64~95 / 96~127，一屏看完不用滚超长一列 */
+  var html = '<div class="ascii-wrap"><table class="ascii"><tr>';
+  for (var g = 0; g < 4; g++) html += '<th>十进制</th><th>十六进制</th><th>字符</th>';
+  html += '</tr>';
+  for (var r = 0; r < 32; r++) {
+    html += '<tr>';
+    for (var g = 0; g < 4; g++) {
+      var n = r + g * 32;
+      var cls = asciiCellClass(n);
+      var escNote = n === 0 ? " \\0" : n === 9 ? " \\t" : n === 10 ? " \\n" : n === 13 ? " \\r" : "";
+      html += '<td class="' + cls + '" data-ascii="' + n + '">' + n + '</td>'
+        + '<td class="' + cls + '">' + n.toString(16).toUpperCase() + '</td>'
+        + '<td class="' + cls + ' ascii-char">' + esc(asciiCharName(n)) + escNote + '</td>';
+    }
+    html += '</tr>';
+  }
+  return html + '</table></div>';
+}
 function renderCheat() {
   var html = '<div class="card"><h2>C 语言速查表</h2><p class="muted">写代码卡住时随手查，不用翻回去找讲解。</p></div>'
   + '<div class="card cheat-sec"><h3>printf / scanf 常用格式</h3>'
@@ -922,6 +970,28 @@ function renderCheat() {
   + '<tr><td><code>%%</code></td><td>输出一个 %</td><td>想打印 % 本身就写两个</td></tr>'
   + '<tr><td><code>%o</code> / <code>%x</code></td><td>八进制 / 十六进制</td><td>少用，知道就行</td></tr>'
   + '</table><p><b>scanf 一定记得加 &amp;：</b><code>scanf("%d", &amp;n);</code> 字符数组名本身就是地址，不加 &amp;，如 <code>scanf("%s", name);</code></p></div>'
+  + '<div class="card cheat-sec"><h3>ASCII 表（字符编码）</h3>'
+  + '<p><b>常用速记（考试最用得上）：</b></p>'
+  + '<table class="cheat"><tr><th>字符</th><th>ASCII 码（十进制）</th><th>记住</th></tr>'
+  + '<tr><td><code>\'0\'</code> ~ <code>\'9\'</code></td><td>48 ~ 57</td><td>数字字符从 48 开始</td></tr>'
+  + '<tr><td><code>\'A\'</code> ~ <code>\'Z\'</code></td><td>65 ~ 90</td><td>大写字母从 65 开始</td></tr>'
+  + '<tr><td><code>\'a\'</code> ~ <code>\'z\'</code></td><td>97 ~ 122</td><td>小写字母从 97 开始</td></tr>'
+  + '<tr><td>空格 <code>\' \'</code></td><td>32</td><td>空格也是一个字符</td></tr>'
+  + '<tr><td><code>\'\\n\'</code> 换行</td><td>10</td><td></td></tr>'
+  + '<tr><td><code>\'\\t\'</code> 制表符（Tab）</td><td>9</td><td></td></tr>'
+  + '<tr><td><code>\'\\0\'</code> 字符串结束标志</td><td>0</td><td>字符串末尾自动带它</td></tr>'
+  + '</table>'
+  + '<p><b>常用换算（一行一个）：</b></p>'
+  + '<p>大小写差 <b>32</b>：<code>\'a\' - \'A\' == 32</code></p>'
+  + '<p>字符转数字：<code>c - \'0\'</code>，如 <code>\'5\' - \'0\' == 5</code></p>'
+  + '<p>数字转字符：<code>n + \'0\'</code>，如 <code>5 + \'0\' == \'5\'</code></p>'
+  + '<p>大写转小写：<code>c + 32</code>，如 <code>\'A\' + 32 == \'a\'</code></p>'
+  + '<p>小写转大写：<code>c - 32</code>，如 <code>\'a\' - 32 == \'A\'</code></p>'
+  + '<p>判断是不是数字：<code>c &gt;= \'0\' &amp;&amp; c &lt;= \'9\'</code>；大写：<code>c &gt;= \'A\' &amp;&amp; c &lt;= \'Z\'</code>；小写：<code>c &gt;= \'a\' &amp;&amp; c &lt;= \'z\'</code></p>'
+  + '<p><b>完整表 0~127：</b></p>'
+  + '<p class="ascii-legend"><span class="lg-digit">数字 48~57</span><span class="lg-upper">大写 65~90</span><span class="lg-lower">小写 97~122</span></p>'
+  + buildAsciiTable()
+  + '<p class="muted">0~31 和 127 是控制字符（看不见、不能直接打印），表里写的是它们的名字；空格是 32，写成 Space。</p></div>'
   + '<div class="card cheat-sec"><h3>循环模板（直接抄）</h3>'
   + '<p><b>for（次数已知时用）：</b></p><pre>for (int i = 1; i &lt;= n; i++) {\n    // 循环体\n}</pre>'
   + '<p><b>while（条件循环）：</b></p><pre>int i = 1;\nwhile (i &lt;= n) {\n    // 循环体\n    i++;   // 别忘更新，不然死循环\n}</pre>'
@@ -964,6 +1034,7 @@ var MISTAKES_API = "http://127.0.0.1:5000/api/mistakes";
 var RUN_API = "http://127.0.0.1:5000/api/run";
 var AI_HISTORY_KEY = "c-ai-history";
 var aiImageData = null; /* 当前贴上/上传的图片（base64），问完不清，手动点「清空」/「移除图片」或换新图才去掉 */
+var aiQuestionDraft = ""; /* 问题框文字，问完保留可改了再问；点「清空」才去掉，切页签回来还在 */
 var AI_TEACHER_PREFIX = "你是一位耐心细致的C语言老师，正在教一个零基础的大一新生。回答要简单直接、少用术语，概念先讲清楚再给代码，代码尽量短，能举小例子就举小例子。只回答C语言相关的问题。问题：";
 function buildAiQuestion(q) { return AI_TEACHER_PREFIX + String(q == null ? "" : q).trim(); }
 function loadAiHistory() { try { return JSON.parse(localStorage.getItem(AI_HISTORY_KEY)) || []; } catch (e) { return []; } }
@@ -973,9 +1044,9 @@ function renderAI() {
     + '<p class="muted">遇到不会的概念、看不懂的报错、不知道怎么写，直接问，文字或截图都行。不用切到别的地方，答案就是模型现场给你的。</p>'
     + '<p class="muted">注意：这个功能只在你电脑上能用，而且要先开着后端（运行 python app.py 的那个 cmd 窗口不能关）。在别人电脑或手机上打开这个页面是问不了的。</p></div>'
     + '<div class="card"><label>你的问题</label>'
-    + '<textarea id="ai-q" onpaste="aiPaste(event)" placeholder="比如：for 循环和 while 循环有什么区别？也可以直接把截图粘贴进来，再问问题。"></textarea>'
+    + '<textarea id="ai-q" onpaste="aiPaste(event)" oninput="aiQuestionDraft=this.value" placeholder="比如：for 循环和 while 循环有什么区别？也可以直接把截图粘贴进来，再问问题。">' + esc(aiQuestionDraft) + '</textarea>'
     + '<div><button class="btn" id="ai-ask" onclick="askAI()">问模型</button> <button class="btn ghost" onclick="clearAiBox()">清空</button> <span class="muted" id="ai-status"></span></div>'
-    + '<div style="margin-top:8px"><button class="btn ghost small" onclick="document.getElementById(\'ai-file\').click()">上传图片</button> <button class="btn ghost small" id="ai-remove-img" style="' + (aiImageData ? '' : 'display:none') + '" onclick="aiRemoveImage()">移除图片</button> <span class="muted">截图后点进问题框按 Ctrl+V 也能粘贴图片；图片会一直留着，下次提问还会带上，点「清空」或「移除图片」才去掉。</span></div>'
+    + '<div style="margin-top:8px"><button class="btn ghost small" onclick="document.getElementById(\'ai-file\').click()">上传图片</button> <button class="btn ghost small" id="ai-remove-img" style="' + (aiImageData ? '' : 'display:none') + '" onclick="aiRemoveImage()">移除图片</button> <span class="muted">截图后点进问题框按 Ctrl+V 也能粘贴图片；图片会一直留着，下次提问还会带上，点「清空」或「移除图片」才去掉。问题文字问完也留着，可以改了再问。</span></div>'
     + '<input type="file" id="ai-file" accept="image/*" style="display:none" onchange="aiFileChanged(this)">'
     + '<div><img id="ai-preview"' + (aiImageData ? ' src="' + aiImageData + '"' : '') + ' style="' + (aiImageData ? '' : 'display:none;') + 'max-width:100%;margin-top:8px;border:1px solid var(--border);border-radius:8px" alt="图片预览"></div>'
     + '<p class="muted">点下面这些也可以直接问：</p><div>'
@@ -999,9 +1070,10 @@ function aiHistoryInner(hist) {
   }
   return html;
 }
-function askAiExample(el) { document.getElementById("ai-q").value = el.textContent; askAI(); }
+function askAiExample(el) { aiQuestionDraft = el.textContent; document.getElementById("ai-q").value = el.textContent; askAI(); }
 function clearAiBox() {
   aiRemoveImage();
+  aiQuestionDraft = "";
   document.getElementById("ai-q").value = "";
   document.getElementById("ai-answer").textContent = "还没有回答。先在上面输入问题，再点「问模型」。";
   document.getElementById("ai-status").textContent = "";
@@ -1061,6 +1133,7 @@ async function askAI() {
   var ansEl = document.getElementById("ai-answer");
   var stEl = document.getElementById("ai-status");
   var q = qEl ? qEl.value.trim() : "";
+  if (qEl) aiQuestionDraft = qEl.value; /* 问完问题文字保留，可改了再问；点「清空」才去掉 */
   var hasImg = !!aiImageData;
   if (!q && !hasImg) { if (stEl) stEl.textContent = "先输入问题，或贴一张图再问。"; return; }
   var sendQ = q || "请看这张图，帮我检查一下，有问题就指出来，并告诉我怎么改。";
