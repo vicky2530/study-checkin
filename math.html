@@ -353,7 +353,7 @@ function showTab(t, force) {
 /* ---------- 问 AI：调本机后端（Flask /api/chat），与 C 语言页同一套 ---------- */
 var AI_API = "http://127.0.0.1:5000/api/chat";
 var AI_HISTORY_KEY = "math-ai-history";
-var aiImageData = null; /* 当前贴上/上传的图片（base64），问完一次就清掉 */
+var aiImageData = null; /* 当前贴上/上传的图片（base64），问完保留，手动清空/移除或换新图才去掉 */
 var AI_TEACHER_PREFIX = "你是一位耐心细致的高等数学老师，正在教一个零基础的大一新生。回答要简单直接、少用术语，概念先讲清楚再给推导或例题，步骤写清楚。只回答高等数学相关的问题。问题：";
 function buildAiQuestion(q) { return AI_TEACHER_PREFIX + String(q == null ? "" : q).trim(); }
 function loadAiHistory() { try { return JSON.parse(localStorage.getItem(AI_HISTORY_KEY)) || []; } catch (e) { return []; } }
@@ -365,7 +365,7 @@ function renderAI() {
     + '<div class="card"><label>你的问题</label>'
     + '<textarea id="ai-q" onpaste="aiPaste(event)" placeholder="比如：求导和求微分有什么区别？也可以直接把题目截图粘贴进来，再问问题。"></textarea>'
     + '<div><button class="btn" id="ai-ask" onclick="askAI()">问模型</button> <button class="btn ghost" onclick="clearAiBox()">清空</button> <span class="muted" id="ai-status"></span></div>'
-    + '<div style="margin-top:8px"><button class="btn ghost small" onclick="document.getElementById(\'ai-file\').click()">上传图片</button> <button class="btn ghost small" id="ai-remove-img" style="display:none" onclick="aiRemoveImage()">移除图片</button> <span class="muted">截图后点进问题框按 Ctrl+V 也能粘贴图片；图片只跟着这一次问题走，问完就清掉。</span></div>'
+    + '<div style="margin-top:8px"><button class="btn ghost small" onclick="document.getElementById(\'ai-file\').click()">上传图片</button> <button class="btn ghost small" id="ai-remove-img" style="display:none" onclick="aiRemoveImage()">移除图片</button> <span class="muted">截图后点进问题框按 Ctrl+V 也能粘贴图片；图片会一直留着，点「清空」或「移除图片」才去掉，换新图会直接替换。</span></div>'
     + '<input type="file" id="ai-file" accept="image/*" style="display:none" onchange="aiFileChanged(this)">'
     + '<div><img id="ai-preview" style="display:none;max-width:100%;margin-top:8px;border:1px solid var(--border);border-radius:8px" alt="图片预览"></div>'
     + '<p class="muted">点下面这些也可以直接问：</p><div>'
@@ -377,6 +377,12 @@ function renderAI() {
     + '<div class="card"><h2>模型的回答</h2><div class="ai-answer" id="ai-answer">还没有回答。先在上面输入问题，再点「问模型」。</div></div>'
     + '<div class="card" id="ai-history">' + aiHistoryInner(loadAiHistory()) + '</div>';
   document.getElementById("main").innerHTML = html;
+  if (aiImageData) { /* 切走页签再回来，留着的图片预览和移除按钮要恢复，不能只剩看不见的图还跟着发 */
+    var pv = document.getElementById("ai-preview");
+    if (pv) { pv.src = aiImageData; pv.style.display = ""; }
+    var rm = document.getElementById("ai-remove-img");
+    if (rm) rm.style.display = "";
+  }
 }
 function aiHistoryInner(hist) {
   var html = '<h2>问过的记录</h2>';
@@ -471,7 +477,7 @@ async function askAI() {
     saveAiHistory(hist);
     var hEl = document.getElementById("ai-history");
     if (hEl) hEl.innerHTML = aiHistoryInner(loadAiHistory());
-    aiRemoveImage(); /* 图片只跟着这一次问题走，问完就清掉 */
+    /* 图片和问题框文字都保留，可改了再问；手动点「清空」才清 */
   } catch (e) {
     if (ansEl) ansEl.textContent = (e && e.name === "AbortError")
       ? "等了 60 秒模型还没回答，先检查后端窗口还开着没，再重新问一次。"
