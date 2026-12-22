@@ -106,11 +106,27 @@
   .note { font-size: 13px; color: var(--muted); margin-top: 8px; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
   .row .btn { margin-right: 0; }
+  /* 测试题目导航：吸底条，上一题/下一题 + 题号条；不会就先跳下一题，题号一眼看出哪题没答 */
+  .qnav-card { scroll-margin-top: 72px; }
+  .qnav-card.qnav-current { border-color: var(--primary); box-shadow: 0 0 0 3px #d7e4f6; }
+  .qnav-spacer { height: 104px; }
+  .qnav-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; align-items: center; gap: 10px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--border); box-shadow: 0 -4px 16px rgba(46,50,69,0.12); }
+  .qnav-btn { flex: 0 0 auto; min-height: 48px; padding: 10px 18px; margin: 0; }
+  .qnav-cur { flex: 0 0 auto; font-size: 14px; color: var(--muted); white-space: nowrap; }
+  .qnav-nums { flex: 1 1 auto; display: flex; gap: 6px; overflow-x: auto; padding: 2px; -webkit-overflow-scrolling: touch; }
+  .qnav-num { flex: 0 0 auto; min-width: 44px; min-height: 44px; padding: 8px 6px; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--muted); font-size: 15px; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  .qnav-num:hover { background: var(--primary-light); }
+  .qnav-num.answered { background: var(--primary); border-color: var(--primary-dark); color: #fff; font-weight: bold; }
+  .qnav-num.current { outline: 3px solid #9dbede; outline-offset: 1px; color: var(--primary-dark); font-weight: bold; }
+  .qnav-num.answered.current { color: #fff; }
   @media (max-width: 600px) {
     main { padding-left: 12px; padding-right: 12px; }
     nav.tabs button { padding: 12px 10px; font-size: 15px; }
     .btn { padding: 10px 14px; }
     .btn.small { padding: 8px 14px; }
+    .qnav-bar { padding-left: 8px; padding-right: 8px; gap: 6px; }
+    .qnav-btn { padding: 10px 12px; }
+    .qnav-cur { display: none; }
   }
 </style>
 </head>
@@ -202,6 +218,81 @@ function renderMath(container) {
   step();
 }
 function levelBadge(l) { return l === "基础" ? '<span class="badge basic">基础</span>' : l === "进阶" ? '<span class="badge mid">进阶</span>' : '<span class="badge hard">难题</span>'; }
+/* ============ 测试题目导航（章节测试/全书测试共用） ============
+   上一题不会先答下一题：吸底条有上一题/下一题按钮和全部题号，点了平滑滚到那道题；
+   题号已答填色、未答空心、当前题号突出，手动滚动时当前题跟着变。 */
+var qnavState = null; /* { kind: "quiz"|"full", total: N, current: 1..N } */
+var qnavLastTarget = "";
+function qnavIsAnswered(kind, i) {
+  if (kind === "quiz") {
+    if (!quizState || !quizState.questions[i - 1]) return false;
+    var q = quizState.questions[i - 1];
+    return !!String(quizState.answers[q.qid] || "").trim() || quizState.marks[q.qid] !== undefined;
+  }
+  if (!fullState || !fullState.questions[i - 1]) return false;
+  var x = fullState.questions[i - 1];
+  if (fullState.phase === "grading") return x.kind === "mcq" || fullState.grades[x.qid] !== undefined;
+  var v = fullState.answers[x.qid];
+  return x.kind === "mcq" ? (v !== undefined && v !== null) : !!(v && String(v).trim());
+}
+function qnavHTML(kind) {
+  if (!qnavState || qnavState.kind !== kind) return "";
+  var html = '<div class="qnav-spacer"></div><div class="qnav-bar" id="qnavBar">'
+    + '<button class="btn ghost qnav-btn" id="qnav-prev" onclick="qnavStep(\'' + kind + '\',-1)"' + (qnavState.current <= 1 ? ' disabled' : '') + '>← 上一题</button>'
+    + '<div class="qnav-nums" id="qnavNums">';
+  for (var i = 1; i <= qnavState.total; i++) {
+    html += '<button class="qnav-num' + (qnavIsAnswered(kind, i) ? ' answered' : '') + (i === qnavState.current ? ' current' : '')
+      + '" id="qnav-num-' + kind + '-' + i + '" aria-label="跳到第 ' + i + ' 题" onclick="qnavGo(\'' + kind + '\',' + i + ')">' + i + '</button>';
+  }
+  html += '</div><span class="qnav-cur" id="qnavCur">第 ' + qnavState.current + ' / ' + qnavState.total + ' 题</span>'
+    + '<button class="btn qnav-btn" id="qnav-next" onclick="qnavStep(\'' + kind + '\',1)"' + (qnavState.current >= qnavState.total ? ' disabled' : '') + '>下一题 →</button></div>';
+  return html;
+}
+function qnavSync() {
+  if (!qnavState || typeof document === "undefined") return;
+  for (var i = 1; i <= qnavState.total; i++) {
+    var b = document.getElementById("qnav-num-" + qnavState.kind + "-" + i);
+    if (b && b.classList) {
+      b.classList.toggle("answered", qnavIsAnswered(qnavState.kind, i));
+      b.classList.toggle("current", i === qnavState.current);
+    }
+    var card = document.getElementById("qcard-" + qnavState.kind + "-" + i);
+    if (card && card.classList) card.classList.toggle("qnav-current", i === qnavState.current);
+  }
+  var prev = document.getElementById("qnav-prev"), next = document.getElementById("qnav-next"), cur = document.getElementById("qnavCur");
+  if (prev) prev.disabled = qnavState.current <= 1;
+  if (next) next.disabled = qnavState.current >= qnavState.total;
+  if (cur) cur.textContent = "第 " + qnavState.current + " / " + qnavState.total + " 题";
+}
+function qnavRefresh(kind) { if (qnavState && qnavState.kind === kind) qnavSync(); }
+function qnavSetCurrent(kind, n) {
+  if (!qnavState || qnavState.kind !== kind) return;
+  qnavState.current = Math.max(1, Math.min(qnavState.total, n | 0 || 1));
+  qnavSync();
+}
+function qnavGo(kind, n) {
+  if (!qnavState || qnavState.kind !== kind) return;
+  qnavSetCurrent(kind, n);
+  qnavLastTarget = "qcard-" + kind + "-" + qnavState.current;
+  var el = (typeof document !== "undefined") ? document.getElementById(qnavLastTarget) : null;
+  if (el && typeof el.scrollIntoView === "function") {
+    try { el.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) { el.scrollIntoView(); }
+  }
+}
+function qnavStep(kind, delta) {
+  if (!qnavState || qnavState.kind !== kind) return;
+  qnavGo(kind, qnavState.current + delta);
+}
+/* 手动滚动时当前题跟着变：以最后一张顶部越过吸顶页签下方的题卡为准 */
+function qnavSpy() {
+  if (!qnavState || typeof document === "undefined") return;
+  var found = 1;
+  for (var i = 1; i <= qnavState.total; i++) {
+    var card = document.getElementById("qcard-" + qnavState.kind + "-" + i);
+    if (card && typeof card.getBoundingClientRect === "function" && card.getBoundingClientRect().top <= 140) found = i;
+  }
+  if (found !== qnavState.current) { qnavState.current = found; qnavSync(); }
+}
 /* ============ 页签 ============ */
 var curTab = "home", curChapter = 1, curPracticeCh = 0, curPracticeLevel = "全部";
 var practiceShown = 30; /* 练习已显示道数，下面 restoreUiState 会按上次位置恢复 */
@@ -222,6 +313,7 @@ var scrollSaveAt = 0;
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("scroll", function () {
     if (!tabRendered) return;
+    qnavSpy(); /* 测试导航当前题随滚动更新，不受下面存滚动位置的节流影响 */
     var now = Date.now();
     if (now - scrollSaveAt < 300) return;
     scrollSaveAt = now;
@@ -240,8 +332,9 @@ function restoreScroll(key) {
 var tabRendered = false; /* 首次打开还没渲染过，同页签守卫不能挡首次渲染 */
 function showTab(t, force) {
   if (t === curTab && tabRendered && !force && !quizState && !fullState) { if (typeof window.scrollTo === "function") window.scrollTo(0, 0); return; } /* 已在这个页签：不整页重渲染，免得点一下假死几秒 */
-  if (quizState) { quizSaveProgress(); quitQuizTimer(); quizState = null; } /* 章节测试进度已存，切走页签不丢，回来继续做 */
-  if (fullState) { fullStopTimer(); fullState = null; } // 全书测试切走页签则停表，进度已存 math-full-in-progress，回来可续做
+  if (quizState) { quizSaveProgress(); quitQuizTimer(); quizState = null; qnavState = null; } /* 章节测试进度已存，切走页签不丢，回来继续做 */
+  if (fullState) { fullStopTimer(); fullState = null; qnavState = null; } // 全书测试切走页签则停表，进度已存 math-full-in-progress，回来可续做
+  qnavState = null; /* 切页签后导航条随主区域一起换掉，状态一并清，免得滚动监听还按旧题号算 */
   curTab = t;
   var btns = document.querySelectorAll("#tabs button");
   for (var i = 0; i < btns.length; i++) btns[i].classList.toggle("active", btns[i].getAttribute("data-tab") === t);
@@ -1049,9 +1142,9 @@ function quitQuiz() {
     var hasWork = Object.keys(quizState.marks).length || Object.keys(quizState.answers || {}).some(function (k) { return String(quizState.answers[k]).trim(); });
     if (hasWork && !confirm("确定放弃本次章节测试吗？作答和判分都会清掉，不存成绩。")) return;
   }
-  quitQuizTimer(); quizState = null; quizClearProgress(); showTab("chapters", true);
+  quitQuizTimer(); quizState = null; qnavState = null; quizClearProgress(); showTab("chapters", true);
 }
-function quizAnswer(qid, val) { if (quizState) { quizState.answers[qid] = val; quizSaveProgress(); } }
+function quizAnswer(qid, val) { if (quizState) { quizState.answers[qid] = val; quizSaveProgress(); qnavRefresh("quiz"); } }
 function quizToggleAns(qid, btn) {
   if (!quizState) return;
   quizState.opened = quizState.opened || {};
@@ -1078,7 +1171,7 @@ function quizMark(qid, ok) {
   if (b) b.classList.toggle("on-bad", !ok);
   var c = document.getElementById("quizMarked");
   if (c) c.textContent = "已判 " + Object.keys(quizState.marks).length + " / " + quizState.questions.length + " 题";
-  quizSaveProgress();
+  quizSaveProgress(); qnavRefresh("quiz");
 }
 function renderQuiz() {
   if (!quizState) return;
@@ -1090,7 +1183,7 @@ function renderQuiz() {
     + '<p class="note">先在答题区写过程和答案，再点“看答案”对照，点“我做对了 / 我做错了”给自己判分；没判分的题按答错算；交卷后错题自动进错题库；时间到自动交卷。中途退出不会丢，回来接着做，离开期间的时间也算在考试时间里。</p></div>';
   quizState.questions.forEach(function (x, i) {
     var mk = quizState.marks[x.qid];
-    html += '<div class="card"><p><b>第 ' + (i + 1) + ' 题</b> ' + levelBadge(x.level) + esc(x.q) + '</p>'
+    html += '<div class="card qnav-card' + (i === 0 ? ' qnav-current' : '') + '" id="qcard-quiz-' + (i + 1) + '" onclick="qnavSetCurrent(\'quiz\',' + (i + 1) + ')"><p><b>第 ' + (i + 1) + ' 题</b> ' + levelBadge(x.level) + esc(x.q) + '</p>'
       + '<p class="muted">' + esc(x.pt) + '</p>'
       + '<div class="answer-box"><textarea id="qzans-' + x.qid + '" placeholder="在这里写过程和答案，写完点看答案对照" oninput="quizAnswer(\'' + x.qid + '\', this.value)">' + esc(quizState.answers[x.qid] || "") + '</textarea></div>'
       + '<button class="btn small" onclick="quizToggleAns(\'' + x.qid + '\',this)">' + (quizState.opened && quizState.opened[x.qid] ? "收起" : "看答案") + '</button>'
@@ -1099,7 +1192,9 @@ function renderQuiz() {
       + '<button id="mk-bad-' + x.qid + '" class="btn small mark-btn' + (mk === false ? ' on-bad' : '') + '" onclick="quizMark(\'' + x.qid + '\',false)">我做错了</button></div></div>';
   });
   html += '<div class="card"><button class="btn" onclick="submitQuiz()">交卷</button> <button class="btn ghost" onclick="quitQuiz()">放弃测试</button></div>';
-  document.getElementById("main").innerHTML = html; renderMath();
+  qnavState = { kind: "quiz", total: quizState.questions.length, current: 1 };
+  html += qnavHTML("quiz");
+  document.getElementById("main").innerHTML = html; renderMath(); qnavSync();
 }
 function submitQuiz() {
   if (!quizState || quizState.submitted) return;
@@ -1132,7 +1227,7 @@ function submitQuiz() {
       + '<div class="ans"><p><b>答案：</b>' + esc(x.a) + '</p>' + (x.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(x.approach) + '</div>' : '') + '<p><b>分步解析：</b>' + esc(x.s) + '</p></div>'
       + '</div>';
   });
-  quizState = null;
+  quizState = null; qnavState = null; /* 结果页不留导航条 */
   document.getElementById("main").innerHTML = html; renderMath();
 }
 /* ============ 全书测试（市面学校试卷形式） ============ */
@@ -1318,7 +1413,7 @@ function fullSaveProgress() {
 function fullLoadProgress() { return storeGet("math-full-in-progress", null); }
 function fullClearProgress() { try { localStorage.removeItem("math-full-in-progress"); } catch (e) {} }
 function fullStopTimer() { if (fullState && fullState.timerId && typeof clearInterval === "function") clearInterval(fullState.timerId); if (fullState) fullState.timerId = null; }
-function fullDiscard() { fullStopTimer(); fullState = null; fullClearProgress(); renderFullHome(); }
+function fullDiscard() { fullStopTimer(); fullState = null; qnavState = null; fullClearProgress(); renderFullHome(); }
 function fullResumeProgress() {
   var s = fullLoadProgress();
   if (!s || !s.set) { fullClearProgress(); return false; }
@@ -1406,12 +1501,12 @@ function fullChoose(qid, idx) {
     var b = document.getElementById("fopt-" + qid + "-" + i);
     if (b) b.classList.toggle("on", i === idx);
   }
-  fullUpdateProgress(); fullSaveProgress();
+  fullUpdateProgress(); fullSaveProgress(); qnavRefresh("full");
 }
 function fullAnswer(qid, val) {
   if (!fullState || fullState.phase !== "exam") return;
   fullState.answers[qid] = val;
-  fullUpdateProgress(); fullSaveProgress();
+  fullUpdateProgress(); fullSaveProgress(); qnavRefresh("full");
 }
 function renderFullExam() {
   if (!fullState) return;
@@ -1425,7 +1520,7 @@ function renderFullExam() {
     html += '<div class="card"><h2>' + sec.title + '（每题 ' + sec.points + ' 分，共 ' + (sec.count * sec.points) + ' 分）</h2></div>';
     fullState.questions.filter(function (x) { return x.kind === sec.kind; }).forEach(function (x) {
       idx++;
-      html += '<div class="card"><p><b>' + idx + '.</b> <span class="badge ch">第' + x.ch + '章</span> ' + esc(x.q) + '</p>';
+      html += '<div class="card qnav-card' + (idx === 1 ? ' qnav-current' : '') + '" id="qcard-full-' + idx + '" onclick="qnavSetCurrent(\'full\',' + idx + ')"><p><b>' + idx + '.</b> <span class="badge ch">第' + x.ch + '章</span> ' + esc(x.q) + '</p>';
       if (x.kind === "mcq") {
         html += x.options.map(function (op, i) {
           return '<button id="fopt-' + x.qid + '-' + i + '" class="btn opt-btn' + (fullState.answers[x.qid] === i ? ' on' : '') + '" onclick="fullChoose(\'' + x.qid + '\',' + i + ')">' + "ABCD"[i] + ". " + esc(op) + '</button>';
@@ -1437,8 +1532,10 @@ function renderFullExam() {
       html += '</div>';
     });
   });
+  qnavState = { kind: "full", total: fullState.questions.length, current: 1 };
   html += '<div class="card"><button class="btn" onclick="submitFull(false)">交卷</button> <button class="btn ghost" onclick="if(confirm(\'确定放弃本次测试吗？作答和倒计时都会清掉。\'))fullDiscard()">放弃本次测试</button></div>';
-  document.getElementById("main").innerHTML = html; renderMath();
+  html += qnavHTML("full");
+  document.getElementById("main").innerHTML = html; renderMath(); qnavSync();
 }
 /* 交卷：未答提醒确认；进入判分（选择题自动判，其余自评给分） */
 function submitFull(auto) {
@@ -1455,7 +1552,7 @@ function submitFull(auto) {
 }
 function fullGradeInput(qid, val) {
   if (!fullState || fullState.phase !== "grading") return;
-  if (String(val).trim() === "") { delete fullState.grades[qid]; fullSaveProgress(); return; }
+  if (String(val).trim() === "") { delete fullState.grades[qid]; fullSaveProgress(); qnavRefresh("full"); return; }
   fullGrade(qid, val);
 }
 function fullGrade(qid, score) {
@@ -1470,7 +1567,7 @@ function fullGrade(qid, score) {
   var g = document.getElementById("fg-good-" + qid), b = document.getElementById("fg-bad-" + qid);
   if (g) g.classList.toggle("on-good", score === x.points);
   if (b) b.classList.toggle("on-bad", score === 0);
-  fullSaveProgress();
+  fullSaveProgress(); qnavRefresh("full");
 }
 function renderFullGrading() {
   if (!fullState) return;
@@ -1481,7 +1578,7 @@ function renderFullGrading() {
     html += '<div class="card"><h2>' + sec.title + '（每题 ' + sec.points + ' 分，共 ' + (sec.count * sec.points) + ' 分）</h2></div>';
     fullState.questions.filter(function (x) { return x.kind === sec.kind; }).forEach(function (x) {
       idx++;
-      html += '<div class="card"><p><b>' + idx + '.</b> <span class="badge ch">第' + x.ch + '章</span> ' + esc(x.q) + '</p>';
+      html += '<div class="card qnav-card' + (idx === 1 ? ' qnav-current' : '') + '" id="qcard-full-' + idx + '" onclick="qnavSetCurrent(\'full\',' + idx + ')"><p><b>' + idx + '.</b> <span class="badge ch">第' + x.ch + '章</span> ' + esc(x.q) + '</p>';
       if (x.kind === "mcq") {
         var sel = fullState.answers[x.qid];
         var ok = sel === x.correct;
@@ -1508,7 +1605,9 @@ function renderFullGrading() {
     });
   });
   html += '<div class="card"><button class="btn" onclick="finishFullGrading()">完成判分</button></div>';
-  document.getElementById("main").innerHTML = html; renderMath();
+  qnavState = { kind: "full", total: fullState.questions.length, current: 1 }; /* 判分阶段保留导航，题号填色=已判 */
+  html += qnavHTML("full");
+  document.getElementById("main").innerHTML = html; renderMath(); qnavSync();
 }
 /* 考试错题进库：按 qid 去重，重复考同一套不重复进；已在库的更新错答并同步数据库 */
 function examAddMistake(x, myAnswer) {
@@ -1582,7 +1681,7 @@ function finishFullGrading() {
         + '<p><b>解析：</b>' + esc(x.s) + '</p></div></div>';
     });
   });
-  fullState = null;
+  fullState = null; qnavState = null; /* 结果页不留导航条 */
   document.getElementById("main").innerHTML = html; renderMath();
 }
 /* ============ 启动 ============ */
