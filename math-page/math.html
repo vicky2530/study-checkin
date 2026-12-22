@@ -299,7 +299,7 @@ function renderHome() {
       + '</div>';
   }
   html += '<div class="card"><h2>全书测试</h2>'
-    + '<p class="muted">20 道题（每章 2 道）· 满分 100 分 · 限时 60 分钟 · 10 套固定卷子，换套不重题</p>'
+    + '<p class="muted">单项选择 5 题 · 填空 5 题 · 计算 6 题 · 解答 2 题 · 满分 100 分 · 限时 120 分钟 · 10 套固定卷子，换套不重题</p>'
     + (fullLoadProgress()
       ? '<p><b>上次第 ' + fullLoadProgress().set + ' 套还没做完，可以继续做。</b></p><button class="btn" onclick="showTab(\'fulltest\')">继续第 ' + fullLoadProgress().set + ' 套测试</button> '
       : '<button class="btn" onclick="showTab(\'fulltest\')">去选卷子</button>')
@@ -638,7 +638,7 @@ function dashMathStats() {
     var fb = null;
     frecs.forEach(function (r) {
       var b = r.byCh && r.byCh[c.num];
-      if (b) { var sc = b.correct * FULL_POINTS; if (fb === null || sc > fb) fb = sc; }
+      if (b) { var sc = (b.score != null ? b.score : b.correct * 5); if (fb === null || sc > fb) fb = sc; }
     });
     return { num: c.num, title: c.title, points: pts, exercises: exs.length, done: done, judged: judged, correct: correct, rate: judged > 0 ? correct / judged : null, quizBest: qb, fullBest: fb };
   });
@@ -697,7 +697,7 @@ function mathChapterTableHTML(st) {
       + '<td>' + (r.quizBest == null ? '—' : r.quizBest + ' 分') + '</td>'
       + '<td>' + (r.fullBest == null ? '—' : r.fullBest + ' 分') + '</td></tr>';
   });
-  html += '</table><p class="muted">“已做”按点过“自查”的题数算；“正确率”按章节测试和全书测试里判过对错的题算，没判过对错的章节显示“—”。全书测试每章 2 道题，每题 5 分，单章最高 10 分。</p></div>';
+  html += '</table><p class="muted">“已做”按点过“自查”的题数算；“正确率”按章节测试和全书测试里判过对错的题算，没判过对错的章节显示“—”。全书测试最高分按每套卷里该章题目的得分算（新试卷每章题量分值随套数轮换）。</p></div>';
   return html;
 }
 /* d. 最弱的一章 */
@@ -837,15 +837,91 @@ function submitQuiz() {
   quizState = null;
   document.getElementById("main").innerHTML = html; renderMath();
 }
-/* ============ 全书测试 ============ */
-// 10 套固定卷子，每套 20 道题（每章 2 道），每题 5 分满分 100 分，限时 60 分钟；
-// 组卷：每章题库用固定种子洗牌一次（种子只跟章节有关，跟套数无关），再按套发牌——
-// 第 k 套取第 2(k-1)..2k-1 张，所以同一套每次题目相同，10 套之间不重题。
-// （种子若跟套数走，每套洗出的顺序不同，切片会撞题，所以不用随套数变的种子。）
-// 判分与章节测试一样：先做题再看答案，点“我做对了 / 我做错了”自判分，没判分的按答错算。
-var FULL_SETS = 10, FULL_Q_PER_SET = 20, FULL_MINUTES = 60, FULL_POINTS = 5;
+/* ============ 全书测试（市面学校试卷形式） ============ */
+// 一、单项选择 5×3=15；二、填空 5×3=15；三、计算 6×8=48；四、解答 2×11=22；满分 100，限时 120 分钟，10 套固定卷。
+// 单选题库为新编（题库无现成选择题），填空从现有基础练习里筛答案干净短小的抽用，计算抽进阶、解答抽难题（均排除证明题）。
+// 组卷确定性：每类题按章节轮换发牌，每章在 10 套里出现的次数正好等于该章题池用量，套间零重复。
+var EXAM_PAPER_CONFIG = {
+  sets: 10, minutes: 120, totalPoints: 100,
+  sections: [
+    { kind: "mcq", title: "一、单项选择题", count: 5, points: 3 },
+    { kind: "fill", title: "二、填空题", count: 5, points: 3 },
+    { kind: "calc", title: "三、计算题", count: 6, points: 8 },
+    { kind: "solution", title: "四、解答题", count: 2, points: 11 }
+  ]
+};
+var FULL_SETS = EXAM_PAPER_CONFIG.sets;
+var FULL_MINUTES = EXAM_PAPER_CONFIG.minutes;
+var FULL_Q_PER_SET = EXAM_PAPER_CONFIG.sections.reduce(function (n, s) { return n + s.count; }, 0);
 var fullState = null;
 var fullSelSet = 1;
+var fullLegacyNotice = false;
+/* 单选题库：每章 5 道，[章, 题干, 选项, 正确下标, 解析]。答案已逐题验算（可算的用 sympy 算，概念题按定义核）。 */
+var EXAM_MCQ = [
+  [1, "函数 $f(x)=\\sqrt{x-2}+\\frac{1}{x-3}$ 的定义域是（　）", ["$[2,3)\\cup(3,+\\infty)$", "$(2,3)\\cup(3,+\\infty)$", "$[2,+\\infty)$", "$(-\\infty,3)\\cup(3,+\\infty)$"], 0, "根号里要 $x-2\\ge 0$ 即 $x\\ge 2$，分母不能为零即 $x\\ne 3$，合起来是 $[2,3)\\cup(3,+\\infty)$。"],
+  [1, "设 $f(x)=x^2$，$g(x)=x+1$，则 $f(g(1))=$（　）", ["2", "4", "1", "5"], 1, "先算里面：$g(1)=2$，再代入 $f$：$f(2)=2^2=4$。复合函数从内往外算。"],
+  [1, "下列函数中是奇函数的是（　）", ["$y=x^2+1$", "$y=e^x$", "$y=x^3+\\sin x$", "$y=|x|$"], 2, "奇函数满足 $f(-x)=-f(x)$。$x^3$ 和 $\\sin x$ 都是奇函数，和还是奇函数；其余三个都不是。"],
+  [1, "函数 $y=\\sin 2x$ 的最小正周期是（　）", ["$2\\pi$", "$4\\pi$", "$\\frac{\\pi}{2}$", "$\\pi$"], 3, "$\\sin\\omega x$ 的周期是 $2\\pi/|\\omega|$，这里 $\\omega=2$，周期为 $\\pi$。"],
+  [1, "函数 $y=2x+1$ 的反函数是（　）", ["$y=\\frac{x-1}{2}$", "$y=\\frac{x+1}{2}$", "$y=2x-1$", "$y=\\frac{1}{2x+1}$"], 0, "由 $y=2x+1$ 解出 $x=\\frac{y-1}{2}$，再把 $x,y$ 互换得 $y=\\frac{x-1}{2}$。"],
+  [2, "$\\lim_{x\\to 0}\\frac{\\sin 3x}{x}=$（　）", ["1", "3", "$\\frac{1}{3}$", "0"], 1, "$\\frac{\\sin 3x}{x}=3\\cdot\\frac{\\sin 3x}{3x}\\to 3\\times 1=3$，用重要极限 $\\lim\\frac{\\sin u}{u}=1$。"],
+  [2, "$\\lim_{x\\to\\infty}\\left(1+\\frac{2}{x}\\right)^x=$（　）", ["$e$", "$2e$", "$e^2$", "1"], 2, "$\\left(1+\\frac{2}{x}\\right)^x=\\left[\\left(1+\\frac{2}{x}\\right)^{x/2}\\right]^2\\to e^2$。"],
+  [2, "函数 $f(x)=\\frac{1}{x}$ 在 $x=0$ 处是（　）", ["可去间断点", "跳跃间断点", "连续点", "无穷间断点"], 3, "$x\\to 0$ 时 $|f(x)|\\to\\infty$，极限为无穷大，所以是无穷间断点。"],
+  [2, "$\\lim_{x\\to\\infty}\\frac{2x^2+1}{x^2-3}=$（　）", ["2", "0", "$\\infty$", "$\\frac{1}{3}$"], 0, "分子分母同除以 $x^2$，得 $\\frac{2+1/x^2}{1-3/x^2}\\to 2$，等于最高次项系数之比。"],
+  [2, "当 $x\\to 0$ 时，$1-\\cos x$ 与 $x^2$ 相比是（　）", ["等价无穷小", "同阶但不等价的无穷小", "高阶无穷小", "低阶无穷小"], 1, "$1-\\cos x\\sim\\frac{x^2}{2}$，比值趋于 $\\frac12$，是同阶但不等价。"],
+  [3, "设 $y=x^3-2x$，则 $y'=$（　）", ["$3x^2+2$", "$x^2-2$", "$3x^2-2$", "$3x-2$"], 2, "逐项求导：$(x^3)'=3x^2$，$(-2x)'=-2$，所以 $y'=3x^2-2$。"],
+  [3, "设 $y=\\ln(2x+1)$，则 $y'=$（　）", ["$\\frac{1}{2x+1}$", "$2\\ln(2x+1)$", "$\\frac{2}{x}$", "$\\frac{2}{2x+1}$"], 3, "链式法则：外层 $\\ln u$ 导数 $1/u$，内层 $2x+1$ 导数 $2$，相乘得 $\\frac{2}{2x+1}$，别漏内层导数。"],
+  [3, "设 $y=e^{\\sin x}$，则 $y'=$（　）", ["$e^{\\sin x}\\cos x$", "$e^{\\cos x}$", "$\\cos x\\cdot e^x$", "$e^{\\sin x}$"], 0, "链式法则：$(e^u)'=e^u\\cdot u'$，$u=\\sin x$，$u'=\\cos x$，所以 $y'=e^{\\sin x}\\cos x$。"],
+  [3, "函数 $f(x)=|x|$ 在 $x=0$ 处（　）", ["可导且导数为 0", "连续但不可导", "不连续", "可导且导数为 1"], 1, "$|x|$ 在 0 处连续，但左导数 $-1$、右导数 $1$ 不相等，所以不可导。连续不一定可导。"],
+  [3, "设 $y=x^2$，则 $x=3$ 处的微分 $dy=$（　）", ["$3dx$", "$9dx$", "$6dx$", "$2dx$"], 2, "$dy=y'dx=2x\\,dx$，代入 $x=3$ 得 $dy=6dx$。"],
+  [4, "$\\lim_{x\\to 0}\\frac{e^x-1-x}{x^2}=$（　）", ["0", "1", "$\\frac{1}{6}$", "$\\frac{1}{2}$"], 3, "用洛必达两次或泰勒展开 $e^x=1+x+\\frac{x^2}{2}+\\cdots$，分子约等于 $\\frac{x^2}{2}$，极限为 $\\frac12$。"],
+  [4, "函数 $f(x)=x^3-3x$ 的极值情况是（　）", ["$x=1$ 处极小，$x=-1$ 处极大", "$x=1$ 处极大，$x=-1$ 处极小", "无极值", "$x=0$ 处极小"], 0, "$f'(x)=3x^2-3=0$ 得 $x=\\pm1$；$f'$ 在 $-1$ 左正右负故极大，在 $1$ 左负右正故极小。"],
+  [4, "函数 $f(x)=x^2-4x$ 的单调递减区间是（　）", ["$(2,+\\infty)$", "$(-\\infty,2)$", "$(-\\infty,4)$", "$(4,+\\infty)$"], 1, "$f'(x)=2x-4<0$ 时 $x<2$，所以在 $(-\\infty,2)$ 上单调递减。"],
+  [4, "曲线 $y=x^3$ 的拐点是（　）", ["$(1,1)$", "无拐点", "$(0,0)$", "$(-1,-1)$"], 2, "$y''=6x$，在 $x=0$ 两侧变号，凹凸性改变，拐点为 $(0,0)$。"],
+  [4, "下列函数在 $[-1,1]$ 上满足罗尔定理条件的是（　）", ["$f(x)=\\frac{1}{x}$", "$f(x)=|x|$", "$f(x)=x^3$", "$f(x)=x^2$"], 3, "罗尔定理要闭区间连续、开区间可导、端点值相等。$x^2$ 三条都满足；$1/x$ 在 0 无定义，$|x|$ 在 0 不可导，$x^3$ 端点值 $-1\\ne1$。"],
+  [5, "设 $z=x^2y$，则 $\\frac{\\partial z}{\\partial y}=$（　）", ["$2xy$", "$x^2$", "$2x$", "$y$"], 1, "对 $y$ 求偏导时把 $x$ 看成常数，$z=x^2\\cdot y$ 对 $y$ 的导数是 $x^2$。"],
+  [5, "函数 $z=\\ln(x^2+y^2)$ 的定义域是（　）", ["全平面", "$x>0,y>0$", "除原点外的全平面", "$x^2+y^2<1$"], 2, "对数真数要大于 0：$x^2+y^2>0$，只有原点 $(0,0)$ 不满足，所以定义域是除原点外的全平面。"],
+  [5, "设 $z=x^2+y^2$，则全微分 $dz=$（　）", ["$2x+2y$", "$dx+dy$", "$(x+y)(dx+dy)$", "$2x\\,dx+2y\\,dy$"], 3, "$dz=\\frac{\\partial z}{\\partial x}dx+\\frac{\\partial z}{\\partial y}dy=2x\\,dx+2y\\,dy$。"],
+  [5, "函数 $f(x,y)=x^2+y^2-2x$ 的驻点是（　）", ["$(1,0)$", "$(0,0)$", "$(2,0)$", "$(1,1)$"], 0, "$f_x=2x-2=0$ 得 $x=1$，$f_y=2y=0$ 得 $y=0$，驻点 $(1,0)$。"],
+  [5, "点 $(1,2,3)$ 到原点的距离是（　）", ["6", "$\\sqrt{14}$", "$\\sqrt{6}$", "14"], 1, "距离 $=\\sqrt{1^2+2^2+3^2}=\\sqrt{14}$。"],
+  [6, "$\\int 2x\\,dx=$（　）", ["$2+C$", "$x^2$", "$x^2+C$", "$2x^2+C$"], 2, "$(x^2)'=2x$，不定积分要加任意常数 $C$，漏写 $C$ 是常见错误。"],
+  [6, "$\\int_0^1 3x^2\\,dx=$（　）", ["3", "$\\frac{1}{3}$", "0", "1"], 3, "原函数 $x^3$，代入上下限：$1^3-0^3=1$。"],
+  [6, "$\\frac{d}{dx}\\int_0^x \\sin t\\,dt=$（　）", ["$\\sin x$", "$\\cos x$", "$-\\cos x$", "0"], 0, "变上限积分求导等于把上限代入被积函数：$\\sin x$。"],
+  [6, "$\\int \\cos 2x\\,dx=$（　）", ["$\\sin 2x+C$", "$\\frac{1}{2}\\sin 2x+C$", "$-\\frac{1}{2}\\sin 2x+C$", "$2\\sin 2x+C$"], 1, "凑微分：$\\int\\cos 2x\\,dx=\\frac12\\int\\cos 2x\\,d(2x)=\\frac12\\sin 2x+C$，别漏 $\\frac12$。"],
+  [6, "曲线 $y=x^2$ 与 $x$ 轴在 $[0,1]$ 上所围图形的面积是（　）", ["$\\frac{1}{2}$", "1", "$\\frac{1}{3}$", "$\\frac{2}{3}$"], 2, "面积 $=\\int_0^1 x^2\\,dx=\\frac13$。"],
+  [7, "二重积分 $\\iint_D 1\\,d\\sigma$ 的几何意义是（　）", ["区域 $D$ 的周长", "曲顶柱体体积", "区域 $D$ 的面积", "恒等于 0"], 2, "被积函数为 1 时，二重积分等于积分区域 $D$ 的面积。"],
+  [7, "设 $D$ 是 $0\\le x\\le1$、$0\\le y\\le2$ 的矩形，则 $\\iint_D y\\,d\\sigma=$（　）", ["1", "4", "$\\frac{1}{2}$", "2"], 3, "$\\int_0^1dx\\int_0^2 y\\,dy=1\\times\\left[\\frac{y^2}{2}\\right]_0^2=2$。"],
+  [7, "二重积分化为极坐标时，面积元素 $d\\sigma=$（　）", ["$r\\,dr\\,d\\theta$", "$dr\\,d\\theta$", "$r^2\\,dr\\,d\\theta$", "$\\frac{1}{r}dr\\,d\\theta$"], 0, "极坐标下面积元素要多乘一个 $r$：$d\\sigma=r\\,dr\\,d\\theta$，漏掉 $r$ 是最常见错误。"],
+  [7, "设 $\\Omega$ 是单位正方体 $0\\le x,y,z\\le1$，则 $\\iiint_\\Omega z\\,dv=$（　）", ["1", "$\\frac{1}{2}$", "$\\frac{1}{3}$", "0"], 1, "$\\int_0^1dx\\int_0^1dy\\int_0^1 z\\,dz=1\\times1\\times\\frac12=\\frac12$。"],
+  [7, "格林公式把（　）化为二重积分", ["三重积分", "曲面积分", "闭曲线上的线积分", "定积分"], 2, "格林公式：闭曲线（正向）上的线积分等于它所围区域上的二重积分。"],
+  [8, "微分方程 $y''+3y'+2y=0$ 是（　）", ["一阶线性方程", "二阶常系数非齐次线性方程", "可分离变量方程", "二阶常系数齐次线性方程"], 3, "最高阶导数是 $y''$ 故二阶；系数是常数；右端为 0 故齐次；$y$ 及其导数都是一次故线性。"],
+  [8, "微分方程 $y'=2y$ 的通解是（　）", ["$y=Ce^{2x}$", "$y=2e^x+C$", "$y=Cx^2$", "$y=e^{2x}+C$"], 0, "分离变量：$\\frac{dy}{y}=2dx$，积分得 $\\ln|y|=2x+C_1$，即 $y=Ce^{2x}$。"],
+  [8, "微分方程 $y''+y=0$ 的通解是（　）", ["$y=C_1e^x+C_2e^{-x}$", "$y=C_1\\cos x+C_2\\sin x$", "$y=(C_1+C_2x)e^x$", "$y=C\\cos x$"], 1, "特征方程 $r^2+1=0$，根 $r=\\pm i$，通解 $y=C_1\\cos x+C_2\\sin x$。"],
+  [8, "下列方程中可分离变量的是（　）", ["$y'=x-y$", "$y'=x^2+y^2$", "$y'=xy$", "$y''=y$"], 2, "$y'=xy$ 可写成 $\\frac{dy}{y}=x\\,dx$，变量能分开；其余三个分不开。"],
+  [8, "求二阶微分方程的特解，一般需要几个初始条件？（　）", ["1 个", "3 个", "0 个", "2 个"], 3, "二阶方程通解含 2 个任意常数，需要 2 个初始条件才能定下来。"],
+  [9, "级数 $\\sum_{n=0}^{\\infty}\\left(\\frac{1}{2}\\right)^n$ 的和是（　）", ["2", "1", "$\\frac{1}{2}$", "发散"], 0, "等比级数首项 1、公比 $\\frac12$，和 $=\\frac{1}{1-1/2}=2$。"],
+  [9, "下列级数中收敛的是（　）", ["$\\sum\\frac{1}{n}$", "$\\sum\\frac{1}{n^2}$", "$\\sum\\frac{1}{\\sqrt{n}}$", "$\\sum 2^n$"], 1, "p 级数 $\\sum\\frac{1}{n^p}$ 当 $p>1$ 时收敛，只有 $\\sum\\frac{1}{n^2}$ 满足。"],
+  [9, "级数 $\\sum u_n$ 收敛的必要条件是（　）", ["$u_n>0$", "$\\sum|u_n|$ 收敛", "$\\lim_{n\\to\\infty}u_n=0$", "$u_n$ 单调递减"], 2, "通项趋于 0 是收敛的必要条件；但通项趋于 0 不保证收敛（如调和级数）。"],
+  [9, "幂级数 $\\sum_{n=0}^{\\infty}\\frac{x^n}{2^n}$ 的收敛半径是（　）", ["$\\frac{1}{2}$", "1", "$+\\infty$", "2"], 3, "这是公比为 $x/2$ 的等比级数，$|x/2|<1$ 即 $|x|<2$ 时收敛，半径 $R=2$。"],
+  [9, "级数 $\\sum_{n=1}^{\\infty}\\frac{(-1)^{n-1}}{n}$ 是（　）", ["条件收敛", "绝对收敛", "发散", "无法判断"], 0, "它本身收敛（莱布尼茨判别法），但取绝对值是调和级数发散，所以是条件收敛。"],
+  [10, "在 MATLAB 中，清掉工作区中变量的命令是（　）", ["clc", "clear", "close", "quit"], 1, "clear 清工作区变量；clc 只是清命令窗口显示，变量还在。"],
+  [10, "在 MATLAB 中，矩阵 $A$ 与 $B$ 对应元素相乘应写（　）", ["A*B", "A/B", "A.*B", "A^B"], 2, "带点的 .* 是对应元素相乘；不带点的 * 是矩阵乘法，要求内维相等。"],
+  [10, "MATLAB 命令 linspace(0,1,5) 生成（　）", ["0 到 1 步长为 5 的向量", "5 个 1", "0 到 5 的整数向量", "0 到 1 之间均匀分布的 5 个数"], 3, "linspace(a,b,n) 生成 a 到 b 之间均匀分布的 n 个数，这里是 0、0.25、0.5、0.75、1。"],
+  [10, "MATLAB 命令 syms x; diff(x^3,x) 的结果是（　）", ["$3x^2$", "$x^4/4$", "$3x$", "$x^3$"], 0, "diff 是求导命令，$x^3$ 的导数是 $3x^2$。"],
+  [10, "MATLAB 命令 syms x; int(x,x) 的结果是（　）", ["1", "$x^2/2$", "$x^2$", "$\\ln x$"], 1, "int 是不定积分命令，$\\int x\\,dx=\\frac{x^2}{2}$（MATLAB 不显示常数 C）。"]
+];
+/* 填空题：从现有基础练习筛选（答案干净短小、单问），每章 5 道，按 id 抽用原题 */
+var EXAM_FILL_IDS = {
+  1: ["m1-1-4-e1", "m1-2-4-e1", "m1-3-2-e1", "m1-1-4-e5", "m1-2-4-e4"],
+  2: ["m2-1-1-e4", "m2-2-2-e4", "m2-4-3-e1", "m2-4-1-e1", "m2-2-1-e1"],
+  3: ["m3-2-1-e1", "m3-2-2-e4", "m3-3-1-e1", "m3-5-2-e4", "m3-1-2-e1"],
+  4: ["m4-2-1-e4", "m4-2-3-e1", "m4-3-2-e1", "m4-4-2-e4", "m4-1-2-e1"],
+  5: ["m5-1-1-e1", "m5-1-2-e1", "m5-2-1-e1", "m5-3-3-e1", "m5-5-1-e1"],
+  6: ["m6-1-1-e1", "m6-2-1-e1", "m6-3-1-e2", "m6-4-2-e1", "m6-6-1-e1"],
+  7: ["m7-1-1-e1", "m7-1-3-e1", "m7-2-1-e1", "m7-3-2-e1", "m7-5-1-e4"],
+  8: ["m8-1-1-e1", "m8-2-1-e4", "m8-3-1-e1", "m8-5-1-e4", "m8-4-1-e1"],
+  9: ["m9-1-1-e1", "m9-2-1-e1", "m9-2-2-e1", "m9-3-1-e2", "m9-6-2-e2"],
+  10: ["m10-1-1-e1", "m10-1-1-e2", "m10-2-1-e2", "m10-2-2-e1", "m10-4-1-e2"]
+};
 function mulberry32(seed) {
   var a = seed >>> 0;
   return function () {
@@ -872,24 +948,70 @@ function chapterExercises(chNum) {
   });
   return out;
 }
+function examSectionCfg(kind) {
+  var r = null;
+  EXAM_PAPER_CONFIG.sections.forEach(function (s) { if (s.kind === kind) r = s; });
+  return r;
+}
+/* 每套每类题抽哪几章（章号 1-10，轮换保证覆盖面和套间零重复） */
+function examChaptersFor(kind, setNo) {
+  var s = setNo - 1, out = [], i;
+  if (kind === "mcq" || kind === "fill") { for (i = 0; i < 5; i++) out.push(((s * 5 + i) % 10) + 1); }
+  else if (kind === "calc") { for (i = 0; i < 6; i++) out.push(((s * 6 + i) % 10) + 1); }
+  else { for (i = 0; i < 2; i++) out.push(((s * 2 + i) % 10) + 1); }
+  return out;
+}
+/* 某章在第 setNo 套之前已被这类题抽过几次（决定从该章题池取第几道） */
+function examOccurrence(kind, setNo, ch) {
+  var n = 0;
+  for (var s = 1; s < setNo; s++) if (examChaptersFor(kind, s).indexOf(ch) !== -1) n++;
+  return n;
+}
+function examFillIdSet() {
+  var set = {};
+  Object.keys(EXAM_FILL_IDS).forEach(function (ch) { EXAM_FILL_IDS[ch].forEach(function (id) { set[id] = true; }); });
+  return set;
+}
+/* 计算/解答题池：进阶/难题，排除填空已抽的和证明题，固定种子洗牌 */
+function examPool(kind, ch) {
+  var level = kind === "calc" ? "进阶" : "难题";
+  var fillIds = examFillIdSet();
+  var list = chapterExercises(ch).filter(function (x) {
+    return x.level === level && !fillIds[x.qid] && !/证明|求证/.test(x.q);
+  });
+  return seededShuffle(list, mulberry32((kind === "calc" ? 3000 : 5000) + ch));
+}
 function buildFullSet(setNo) {
   setNo = Math.max(1, Math.min(FULL_SETS, setNo | 0 || 1));
   var qs = [];
-  CHAPTERS.forEach(function (c) {
-    var list = chapterExercises(c.num);
-    var shuf = seededShuffle(list, mulberry32(1000 + c.num));
-    shuf.slice(2 * (setNo - 1), 2 * setNo).forEach(function (x) { qs.push(x); });
+  EXAM_PAPER_CONFIG.sections.forEach(function (sec) {
+    examChaptersFor(sec.kind, setNo).forEach(function (ch) {
+      var occ = examOccurrence(sec.kind, setNo, ch);
+      if (sec.kind === "mcq") {
+        var bank = EXAM_MCQ.filter(function (m) { return m[0] === ch; });
+        var m = bank[occ % bank.length];
+        qs.push({ qid: "exam-mcq-" + ch + "-" + (occ + 1), kind: "mcq", ch: ch, level: "基础", q: m[1], options: m[2], correct: m[3], a: m[2][m[3]], approach: "", s: m[4], pt: "单项选择", points: sec.points });
+      } else if (sec.kind === "fill") {
+        var id = EXAM_FILL_IDS[ch][occ % EXAM_FILL_IDS[ch].length];
+        var x = findExercise(id);
+        if (x) qs.push({ qid: x.ex.id, kind: "fill", ch: ch, level: x.ex.level, q: x.ex.q, a: x.ex.a, approach: x.ex.approach, s: x.ex.s, pt: x.pt.title, points: sec.points });
+      } else {
+        var pool = examPool(sec.kind, ch);
+        var y = pool[occ % pool.length];
+        if (y) qs.push({ qid: y.qid, kind: sec.kind, ch: ch, level: y.level, q: y.q, a: y.a, approach: y.approach, s: y.s, pt: y.pt, points: sec.points });
+      }
+    });
   });
   return qs;
 }
-/* 断点续做：正在做的这一套存 math-full-in-progress（只存这一套，交卷/放弃后清掉） */
+/* 断点续考：正在做的这一套存 math-full-in-progress（version 2 新试卷；旧版进度见 fullResumeProgress 处理） */
 function fullSaveProgress() {
   if (!fullState) return;
   try {
     storeSet("math-full-in-progress", {
-      set: fullState.set,
+      version: 2, set: fullState.set,
       qids: fullState.questions.map(function (x) { return x.qid; }),
-      marks: fullState.marks,
+      answers: fullState.answers, grades: fullState.grades, phase: fullState.phase, auto: !!fullState.auto,
       elapsed: FULL_MINUTES * 60 - Math.max(fullState.remaining, 0),
       savedAt: Date.now()
     });
@@ -899,20 +1021,19 @@ function fullLoadProgress() { return storeGet("math-full-in-progress", null); }
 function fullClearProgress() { try { localStorage.removeItem("math-full-in-progress"); } catch (e) {} }
 function fullStopTimer() { if (fullState && fullState.timerId && typeof clearInterval === "function") clearInterval(fullState.timerId); if (fullState) fullState.timerId = null; }
 function fullDiscard() { fullStopTimer(); fullState = null; fullClearProgress(); renderFullHome(); }
-/* 断点续做：从 math-full-in-progress 恢复，倒计时按剩余时间继续（扣掉刷新期间过去的时间）；过期则自动交卷 */
 function fullResumeProgress() {
   var s = fullLoadProgress();
-  if (!s || !s.qids || s.qids.length !== FULL_Q_PER_SET || !s.set) { fullClearProgress(); return false; }
+  if (!s || !s.set) { fullClearProgress(); return false; }
+  if (s.version !== 2) { /* 旧版 20 题续考进度与新试卷结构不兼容：清掉并在选卷页说明，旧成绩记录保留 */
+    fullClearProgress(); fullLegacyNotice = true; return false;
+  }
+  var qs = buildFullSet(s.set);
+  if (qs.length !== FULL_Q_PER_SET || JSON.stringify(qs.map(function (x) { return x.qid; })) !== JSON.stringify(s.qids)) { fullClearProgress(); return false; }
   var gap = s.savedAt ? Math.max(0, Math.floor((Date.now() - s.savedAt) / 1000)) : 0;
   var remaining = FULL_MINUTES * 60 - (s.elapsed || 0) - gap;
-  var qs = [];
-  for (var i = 0; i < s.qids.length; i++) {
-    var x = findExercise(s.qids[i]);
-    if (!x) { fullClearProgress(); return false; }
-    qs.push({ qid: x.ex.id, level: x.ex.level, q: x.ex.q, a: x.ex.a, approach: x.ex.approach, s: x.ex.s, pt: x.pt.title, ch: x.ch.num });
-  }
   fullStopTimer();
-  fullState = { set: s.set, questions: qs, marks: s.marks || {}, remaining: remaining, timerId: null };
+  fullState = { set: s.set, questions: qs, answers: s.answers || {}, grades: s.grades || {}, phase: s.phase || "exam", auto: !!s.auto, remaining: remaining, timerId: null };
+  if (fullState.phase === "grading") { renderFullGrading(); return true; }
   if (remaining <= 0) { submitFull(true); return true; }
   renderFullExam();
   if (typeof setInterval === "function") fullState.timerId = setInterval(fullTick, 1000);
@@ -920,17 +1041,21 @@ function fullResumeProgress() {
   return true;
 }
 function fullSelSetChange(n) { fullSelSet = Math.max(1, Math.min(FULL_SETS, n | 0 || 1)); renderFullHome(); }
+function examPaperDesc() {
+  return EXAM_PAPER_CONFIG.sections.map(function (s) { return s.title.slice(2) + " " + s.count + " 题×" + s.points + " 分"; }).join(" · ");
+}
 function renderFullHome() {
   if (!fullState && fullLoadProgress()) {
     if (fullResumeProgress()) return;
   }
   var recs = getFullRecords();
   var html = '<div class="card"><h2>全书测试</h2>'
-    + '<p class="muted">20 道题（每章 2 道）· 满分 100 分 · 限时 60 分钟。每套卷子题目固定，换一套题目不同，10 套之间不重题。先自己做题，再点“看答案”对照，点“我做对了 / 我做错了”给自己判分；没判分的题按答错算；时间到自动交卷。</p>'
+    + (fullLegacyNotice ? '<p class="note">检测到旧版全书测试的未交卷进度，试卷结构已更新，那份进度已清除，请重新开卷；以前的成绩记录都保留着。</p>' : '')
+    + '<p class="muted">' + examPaperDesc() + ' · 满分 100 分 · 限时 ' + FULL_MINUTES + ' 分钟。每套卷子题目固定，10 套之间不重题。选择题点选作答，填空/计算/解答在答题区写；交卷后选择题自动判分，其余对照参考答案自评给分；错题自动进错题库。时间到自动交卷。</p>'
     + '<h3>选卷子</h3><p>第几套：<select id="full-set-sel" onchange="fullSelSetChange(+this.value)">';
   for (var i = 1; i <= FULL_SETS; i++) html += '<option value="' + i + '"' + (fullSelSet === i ? ' selected' : '') + '>第 ' + i + ' 套</option>';
   html += '</select></p>'
-    + '<p class="muted">中途刷新页面不会丢：回来会自动接着做，答案和倒计时都在，刷新期间过去的时间也算在考试时间里；不想做了点考试页底下的“放弃本次测试”。</p>'
+    + '<p class="muted">中途刷新页面不会丢：回来会自动接着做，作答和倒计时都在，刷新期间过去的时间也算在考试时间里；不想做了点考试页底下的“放弃本次测试”。</p>'
     + '<button class="btn" onclick="startFull(fullSelSet)">开始全书测试（第 ' + fullSelSet + ' 套）</button></div>';
   if (recs.length) {
     html += '<div class="card"><h2>全书测试记录（' + recs.length + ' 次）</h2><table class="formula-table"><tr><th>日期</th><th>套数</th><th>得分</th><th>答对</th><th>用时</th></tr>';
@@ -947,78 +1072,207 @@ function startFull(setNo) {
   var qs = buildFullSet(setNo);
   if (qs.length < FULL_Q_PER_SET) { alert("题库不足，无法出卷。"); return; }
   fullStopTimer();
-  fullState = { set: Math.max(1, Math.min(FULL_SETS, setNo | 0 || 1)), questions: qs, marks: {}, remaining: FULL_MINUTES * 60, timerId: null };
+  fullState = { set: Math.max(1, Math.min(FULL_SETS, setNo | 0 || 1)), questions: qs, answers: {}, grades: {}, phase: "exam", auto: false, remaining: FULL_MINUTES * 60, timerId: null };
   fullSaveProgress();
   renderFullExam();
   if (typeof setInterval === "function") fullState.timerId = setInterval(fullTick, 1000);
 }
 function fullTick() {
-  if (!fullState) return;
+  if (!fullState || fullState.phase !== "exam") return;
   fullState.remaining--;
   var el = document.getElementById("fullTimer"); if (el) el.textContent = "剩余时间 " + fmtTime(fullState.remaining);
-  if (fullState.remaining % 10 === 0) fullSaveProgress(); // 每 10 秒存一次断点
+  if (fullState.remaining % 10 === 0) fullSaveProgress();
   if (fullState.remaining <= 0) submitFull(true);
 }
-function fullMark(qid, ok) {
-  if (!fullState) return;
-  fullState.marks[qid] = !!ok;
-  recordJudged(qid, ok);
-  var g = document.getElementById("fm-good-" + qid), b = document.getElementById("fm-bad-" + qid);
-  if (g) g.classList.toggle("on-good", ok);
-  if (b) b.classList.toggle("on-bad", !ok);
-  var c = document.getElementById("fullMarked");
-  if (c) c.textContent = "已判 " + Object.keys(fullState.marks).length + " / " + fullState.questions.length + " 题";
-  fullSaveProgress(); // 每次判分都存断点
+function fullAnsweredCount() {
+  if (!fullState) return 0;
+  var n = 0;
+  fullState.questions.forEach(function (x) {
+    var v = fullState.answers[x.qid];
+    if (x.kind === "mcq" ? (v !== undefined && v !== null) : (v && String(v).trim())) n++;
+  });
+  return n;
+}
+function fullUpdateProgress() {
+  var c = document.getElementById("fullAnswered");
+  if (c) c.textContent = "已答 " + fullAnsweredCount() + " / " + fullState.questions.length + " 题";
+}
+function fullChoose(qid, idx) {
+  if (!fullState || fullState.phase !== "exam") return;
+  fullState.answers[qid] = idx;
+  for (var i = 0; i < 4; i++) {
+    var b = document.getElementById("fopt-" + qid + "-" + i);
+    if (b) b.classList.toggle("on", i === idx);
+  }
+  fullUpdateProgress(); fullSaveProgress();
+}
+function fullAnswer(qid, val) {
+  if (!fullState || fullState.phase !== "exam") return;
+  fullState.answers[qid] = val;
+  fullUpdateProgress(); fullSaveProgress();
 }
 function renderFullExam() {
   if (!fullState) return;
   var html = '<div class="card"><h2>全书测试 · 第 ' + fullState.set + ' 套</h2>'
-    + '<p class="muted">共 ' + FULL_Q_PER_SET + ' 道题（每章 2 道）· 满分 100 分 · 限时 ' + FULL_MINUTES + ' 分钟</p>'
+    + '<p class="muted">' + examPaperDesc() + ' · 满分 100 分 · 限时 ' + FULL_MINUTES + ' 分钟</p>'
     + '<p class="quiz-timer" id="fullTimer">剩余时间 ' + fmtTime(fullState.remaining) + '</p>'
-    + '<p class="muted" id="fullMarked">已判 ' + Object.keys(fullState.marks).length + ' / ' + fullState.questions.length + ' 题</p>'
-    + '<p class="note">先自己做题，再点“看答案”对照，点“我做对了 / 我做错了”给自己判分；没判分的题按答错算；时间到自动交卷。</p></div>';
-  fullState.questions.forEach(function (x, i) {
-    var mk = fullState.marks[x.qid];
-    html += '<div class="card"><p><b>第 ' + (i + 1) + ' 题</b> <span class="badge ch">第' + x.ch + '章</span> ' + levelBadge(x.level) + esc(x.q) + '</p>'
-      + '<p class="muted">' + esc(x.pt) + '</p>'
-      + '<button class="btn small" onclick="toggleAns(\'fa-' + x.qid + '\')">看答案</button>'
-      + '<div id="fa-' + x.qid + '" class="ans hidden"><p><b>答案：</b>' + esc(x.a) + '</p>' + (x.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(x.approach) + '</div>' : '') + '<p><b>分步解析：</b>' + esc(x.s) + '</p></div>'
-      + '<div class="row"><button id="fm-good-' + x.qid + '" class="btn small mark-btn' + (mk === true ? ' on-good' : '') + '" onclick="fullMark(\'' + x.qid + '\',true)">我做对了</button>'
-      + '<button id="fm-bad-' + x.qid + '" class="btn small mark-btn' + (mk === false ? ' on-bad' : '') + '" onclick="fullMark(\'' + x.qid + '\',false)">我做错了</button></div></div>';
+    + '<p class="muted" id="fullAnswered">已答 ' + fullAnsweredCount() + ' / ' + fullState.questions.length + ' 题</p>'
+    + '<p class="note">考试中不显示答案。选择题点选，填空只写结果，计算和解答写过程；交卷后选择题自动判分，其余对照参考答案自评给分。</p></div>';
+  var idx = 0;
+  EXAM_PAPER_CONFIG.sections.forEach(function (sec) {
+    html += '<div class="card"><h2>' + sec.title + '（每题 ' + sec.points + ' 分，共 ' + (sec.count * sec.points) + ' 分）</h2></div>';
+    fullState.questions.filter(function (x) { return x.kind === sec.kind; }).forEach(function (x) {
+      idx++;
+      html += '<div class="card"><p><b>' + idx + '.</b> <span class="badge ch">第' + x.ch + '章</span> ' + esc(x.q) + '</p>';
+      if (x.kind === "mcq") {
+        html += '<div class="row">' + x.options.map(function (op, i) {
+          return '<button id="fopt-' + x.qid + '-' + i + '" class="btn ghost small' + (fullState.answers[x.qid] === i ? ' on' : '') + '" onclick="fullChoose(\'' + x.qid + '\',' + i + ')">' + "ABCD"[i] + ". " + esc(op) + '</button>';
+        }).join("") + '</div>';
+      } else {
+        var ph = x.kind === "fill" ? "只写结果" : "在这里写过程和答案";
+        html += '<div class="answer-box"><textarea id="fans-' + x.qid + '" placeholder="' + ph + '" oninput="fullAnswer(\'' + x.qid + '\', this.value)">' + esc(fullState.answers[x.qid] || "") + '</textarea></div>';
+      }
+      html += '</div>';
+    });
   });
-  html += '<div class="card"><button class="btn" onclick="submitFull(false)">交卷</button> <button class="btn ghost" onclick="if(confirm(\'确定放弃本次测试吗？已判的题和倒计时都会清掉。\'))fullDiscard()">放弃本次测试</button></div>';
+  html += '<div class="card"><button class="btn" onclick="submitFull(false)">交卷</button> <button class="btn ghost" onclick="if(confirm(\'确定放弃本次测试吗？作答和倒计时都会清掉。\'))fullDiscard()">放弃本次测试</button></div>';
   document.getElementById("main").innerHTML = html; renderMath();
 }
+/* 交卷：未答提醒确认；进入判分（选择题自动判，其余自评给分） */
 function submitFull(auto) {
-  if (!fullState) return;
+  if (!fullState || fullState.phase !== "exam") return;
+  if (!auto) {
+    var left = fullState.questions.length - fullAnsweredCount();
+    if (left > 0 && !confirm("还有 " + left + " 题没答，确定交卷吗？")) return;
+  }
   fullStopTimer();
-  var correct = 0, byCh = {};
-  fullState.questions.forEach(function (x) {
-    var ok = fullState.marks[x.qid] === true;
-    if (ok) correct++;
-    if (!byCh[x.ch]) byCh[x.ch] = { correct: 0, total: 0 };
-    byCh[x.ch].total++;
-    if (ok) byCh[x.ch].correct++;
+  fullState.phase = "grading";
+  fullState.auto = !!auto;
+  fullSaveProgress();
+  renderFullGrading();
+}
+function fullGrade(qid, score) {
+  if (!fullState || fullState.phase !== "grading") return;
+  var x = null;
+  fullState.questions.forEach(function (q) { if (q.qid === qid) x = q; });
+  if (!x) return;
+  score = Math.max(0, Math.min(x.points, Math.round(+score || 0)));
+  fullState.grades[qid] = score;
+  var inp = document.getElementById("fgrade-" + qid);
+  if (inp) inp.value = score;
+  var g = document.getElementById("fg-good-" + qid), b = document.getElementById("fg-bad-" + qid);
+  if (g) g.classList.toggle("on-good", score === x.points);
+  if (b) b.classList.toggle("on-bad", score === 0);
+  fullSaveProgress();
+}
+function renderFullGrading() {
+  if (!fullState) return;
+  var html = '<div class="card"><h2>交卷判分 · 第 ' + fullState.set + ' 套</h2>'
+    + '<p class="muted">选择题已自动判分。填空对照参考答案点对/错；计算和解答对照参考答案给自己打分（0 到该题满分）。全部判完点“完成判分”出成绩，错题自动进错题库。</p></div>';
+  var idx = 0;
+  EXAM_PAPER_CONFIG.sections.forEach(function (sec) {
+    html += '<div class="card"><h2>' + sec.title + '（每题 ' + sec.points + ' 分，共 ' + (sec.count * sec.points) + ' 分）</h2></div>';
+    fullState.questions.filter(function (x) { return x.kind === sec.kind; }).forEach(function (x) {
+      idx++;
+      html += '<div class="card"><p><b>' + idx + '.</b> <span class="badge ch">第' + x.ch + '章</span> ' + esc(x.q) + '</p>';
+      if (x.kind === "mcq") {
+        var sel = fullState.answers[x.qid];
+        var ok = sel === x.correct;
+        html += '<p>你的选择：' + (sel === undefined || sel === null ? "未作答" : "ABCD"[sel] + ". " + esc(x.options[sel]))
+          + ' <span class="' + (ok ? 'result-correct' : 'result-wrong') + '">' + (ok ? '✓ 答对（+' + x.points + ' 分）' : '✗ 答错（0 分）') + '</span></p>'
+          + '<div class="ans"><p><b>正确答案：</b>' + "ABCD"[x.correct] + ". " + esc(x.a) + '</p><p><b>解析：</b>' + esc(x.s) + '</p></div>';
+      } else {
+        html += '<p><b>你的作答：</b>' + esc(String(fullState.answers[x.qid] || "").trim() || "未作答") + '</p>'
+          + '<div class="ans"><p><b>参考答案：</b>' + esc(x.a) + '</p>'
+          + (x.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(x.approach) + '</div>' : '')
+          + '<p><b>分步解析：</b>' + esc(x.s) + '</p></div>';
+        var gv = fullState.grades[x.qid];
+        if (x.kind === "fill") {
+          html += '<div class="row"><button id="fg-good-' + x.qid + '" class="btn small mark-btn' + (gv === x.points ? ' on-good' : '') + '" onclick="fullGrade(\'' + x.qid + '\',' + x.points + ')">我做对了</button>'
+            + '<button id="fg-bad-' + x.qid + '" class="btn small mark-btn' + (gv === 0 ? ' on-bad' : '') + '" onclick="fullGrade(\'' + x.qid + '\',0)">我做错了</button></div>';
+        } else {
+          html += '<div class="row"><span>自评得分（0–' + x.points + ' 分）：</span>'
+            + '<input type="text" id="fgrade-' + x.qid + '" style="width:80px" value="' + (gv === undefined ? "" : gv) + '" onchange="fullGrade(\'' + x.qid + '\', this.value)">'
+            + '<button id="fg-good-' + x.qid + '" class="btn small mark-btn' + (gv === x.points ? ' on-good' : '') + '" onclick="fullGrade(\'' + x.qid + '\',' + x.points + ')">全对</button>'
+            + '<button id="fg-bad-' + x.qid + '" class="btn small mark-btn' + (gv === 0 ? ' on-bad' : '') + '" onclick="fullGrade(\'' + x.qid + '\',0)">全错</button></div>';
+        }
+      }
+      html += '</div>';
+    });
   });
-  var score = correct * FULL_POINTS;
+  html += '<div class="card"><button class="btn" onclick="finishFullGrading()">完成判分</button></div>';
+  document.getElementById("main").innerHTML = html; renderMath();
+}
+/* 考试错题进库：按 qid 去重，重复考同一套不重复进；已在库的更新错答并同步数据库 */
+function examAddMistake(x, myAnswer) {
+  var list = getMistakes();
+  var exist = null;
+  list.forEach(function (m) { if (m.qid === x.qid) exist = m; });
+  if (exist) {
+    if (exist.myAnswer !== myAnswer) { exist.myAnswer = myAnswer; storeSet("math-mistakes", list); if (exist.dbId != null) updateMistakeInDB(exist); }
+    return;
+  }
+  var item = { id: "m-" + Date.now() + "-" + Math.floor(Math.random() * 1000), qid: x.qid, ch: x.ch, q: x.q, answer: x.a, explain: x.s, myAnswer: myAnswer, reasons: [], note: "", redo: "", mastered: false, createdAt: new Date().toISOString().slice(0, 10) };
+  list.unshift(item);
+  storeSet("math-mistakes", list); updateMistakeCount();
+  postMistakeToDB(item);
+}
+function fullQuestionScore(x) {
+  if (x.kind === "mcq") return fullState.answers[x.qid] === x.correct ? x.points : 0;
+  var g = fullState.grades[x.qid];
+  return g === undefined ? 0 : g;
+}
+function finishFullGrading() {
+  if (!fullState || fullState.phase !== "grading") return;
+  var ungraded = fullState.questions.filter(function (x) { return x.kind !== "mcq" && fullState.grades[x.qid] === undefined; }).length;
+  if (ungraded > 0 && !confirm("还有 " + ungraded + " 题没自评，没判的按 0 分算，确定完成判分吗？")) return;
+  var score = 0, correct = 0, byCh = {}, sections = {};
+  EXAM_PAPER_CONFIG.sections.forEach(function (sec) { sections[sec.kind] = { title: sec.title, score: 0, max: sec.count * sec.points, correct: 0, total: sec.count }; });
+  fullState.questions.forEach(function (x) {
+    var sc = fullQuestionScore(x);
+    score += sc;
+    if (sc === x.points) { correct++; sections[x.kind].correct++; }
+    sections[x.kind].score += sc;
+    if (!byCh[x.ch]) byCh[x.ch] = { correct: 0, total: 0, score: 0, max: 0 };
+    byCh[x.ch].total++; byCh[x.ch].score += sc; byCh[x.ch].max += x.points;
+    if (sc === x.points) byCh[x.ch].correct++;
+    if (x.kind !== "mcq") recordJudged(x.qid, sc === x.points);
+    if (sc < x.points) {
+      var mine = x.kind === "mcq"
+        ? (fullState.answers[x.qid] === undefined || fullState.answers[x.qid] === null ? "未作答" : "选了 " + "ABCD"[fullState.answers[x.qid]] + ". " + x.options[fullState.answers[x.qid]])
+        : (String(fullState.answers[x.qid] || "").trim() || "未作答");
+      examAddMistake(x, mine);
+    }
+  });
   var usedSec = FULL_MINUTES * 60 - Math.max(fullState.remaining, 0);
   var recs = getFullRecords();
-  recs.unshift({ id: "full-" + Date.now(), set: fullState.set, date: new Date().toISOString().slice(0, 10), score: score, correct: correct, total: fullState.questions.length, timeUsed: usedSec, auto: !!auto, byCh: byCh });
+  recs.unshift({ id: "full-" + Date.now(), version: 2, set: fullState.set, date: new Date().toISOString().slice(0, 10), score: score, correct: correct, total: fullState.questions.length, timeUsed: usedSec, auto: !!fullState.auto, byCh: byCh, sections: sections });
   storeSet("math-full-records", recs);
   fullClearProgress();
-  var setNo = fullState.set;
-  var qs = fullState.questions, marks = fullState.marks;
+  var setNo = fullState.set, qs = fullState.questions, answers = fullState.answers, auto = fullState.auto;
+  var scores = {};
+  qs.forEach(function (x) { scores[x.qid] = fullQuestionScore(x); });
   var html = '<div class="card"><h2>全书测试成绩 · 第 ' + setNo + ' 套</h2>'
-    + '<p style="font-size:20px"><b>' + score + ' 分</b>（答对 ' + correct + ' / ' + qs.length + ' 题，用时 ' + fmtTime(usedSec) + '）' + (auto ? ' · 时间到自动交卷' : '') + '</p>'
-    + '<p class="muted">' + (score >= 60 ? '及格了，继续保持。' : '还没及格，看看错题再练一遍。') + '</p>'
+    + '<p style="font-size:20px"><b>' + score + ' 分</b>（满分题 ' + correct + ' / ' + qs.length + ' 题，用时 ' + fmtTime(usedSec) + '）' + (auto ? ' · 时间到自动交卷' : '') + '</p>'
+    + '<p>' + EXAM_PAPER_CONFIG.sections.map(function (sec) { return sec.title + ' ' + sections[sec.kind].score + ' / ' + sections[sec.kind].max + ' 分'; }).join(' · ') + '</p>'
+    + '<p class="muted">' + (score >= 60 ? '及格了，继续保持。' : '还没及格，看看错题再练一遍。') + '错题已自动进错题库。</p>'
     + '<div class="row"><button class="btn" onclick="renderFullHome()">再考一套</button><button class="btn ghost" onclick="showTab(\'progress\')">去看进度看板</button></div></div>';
-  qs.forEach(function (x, i) {
-    var ok = marks[x.qid] === true;
-    html += '<div class="card"><p><b>第 ' + (i + 1) + ' 题</b> <span class="badge ch">第' + x.ch + '章</span> ' + levelBadge(x.level) + ' <span class="' + (ok ? 'result-correct' : 'result-wrong') + '">' + (ok ? '✓ 答对' : '✗ 答错') + '</span></p>'
-      + '<p>' + esc(x.q) + '</p>'
-      + '<div class="ans"><p><b>答案：</b>' + esc(x.a) + '</p>' + (x.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(x.approach) + '</div>' : '') + '<p><b>分步解析：</b>' + esc(x.s) + '</p></div>'
-      + (ok ? '' : '<button class="btn small ghost" onclick="addMistake(\'' + x.qid + '\')">加入错题库</button>')
-      + '</div>';
+  var idx = 0;
+  EXAM_PAPER_CONFIG.sections.forEach(function (sec) {
+    html += '<div class="card"><h2>' + sec.title + '（' + sections[sec.kind].score + ' / ' + sections[sec.kind].max + ' 分）</h2></div>';
+    qs.filter(function (x) { return x.kind === sec.kind; }).forEach(function (x) {
+      idx++;
+      var sc = scores[x.qid];
+      html += '<div class="card"><p><b>' + idx + '.</b> <span class="badge ch">第' + x.ch + '章</span> '
+        + '<span class="' + (sc === x.points ? 'result-correct' : 'result-wrong') + '">' + (sc === x.points ? '✓ ' : '✗ ') + sc + ' / ' + x.points + ' 分</span></p>'
+        + '<p>' + esc(x.q) + '</p>'
+        + '<p><b>你的作答：</b>' + esc(x.kind === "mcq"
+          ? (answers[x.qid] === undefined || answers[x.qid] === null ? "未作答" : "ABCD"[answers[x.qid]] + ". " + x.options[answers[x.qid]])
+          : (String(answers[x.qid] || "").trim() || "未作答")) + '</p>'
+        + '<div class="ans"><p><b>' + (x.kind === "mcq" ? '正确答案：' + "ABCD"[x.correct] + ". " : '参考答案：') + '</b>' + esc(x.a) + '</p>'
+        + (x.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(x.approach) + '</div>' : '')
+        + '<p><b>解析：</b>' + esc(x.s) + '</p></div></div>';
+    });
   });
   fullState = null;
   document.getElementById("main").innerHTML = html; renderMath();
