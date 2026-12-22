@@ -78,6 +78,20 @@
   .reason-btn.on { background: var(--amber); border-color: var(--amber); color: #fff; }
   .video-box { border: 2px dashed var(--border); border-radius: 8px; padding: 20px; text-align: center; color: var(--muted); margin: 10px 0; }
   .quiz-timer { font-size: 20px; font-weight: bold; color: var(--primary-dark); }
+  /* 测试题目导航：吸底条，上一题/下一题 + 题号条（已答填色、未答空心、当前题突出） */
+  .exam-q { scroll-margin-top: 72px; }
+  .exam-q.current { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-light); }
+  .exam-nav { position: fixed; left: 24px; right: 24px; bottom: 12px; z-index: 30; display: flex; align-items: center; gap: 10px; background: rgba(255,255,255,0.97); border: 1px solid var(--border); border-radius: 12px; padding: 10px; box-shadow: 0 6px 24px rgba(46,50,69,0.18); }
+  .exam-nav .btn { margin: 0; flex: none; }
+  .exam-nav-nums { display: flex; gap: 8px; overflow-x: auto; flex: 1; padding: 4px 2px; }
+  .exam-nav-num { flex: none; min-width: 44px; min-height: 44px; padding: 8px 10px; border-radius: 8px; border: 2px solid var(--border); background: #fff; color: var(--muted); font-size: 15px; cursor: pointer; }
+  .exam-nav-num.answered { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: bold; }
+  .exam-nav-num.correct { background: var(--green); border-color: var(--green); color: #fff; font-weight: bold; }
+  .exam-nav-num.wrong { background: var(--red); border-color: var(--red); color: #fff; font-weight: bold; }
+  .exam-nav-num.current { outline: 3px solid var(--amber); outline-offset: 1px; color: var(--text); }
+  .exam-nav-num.answered.current, .exam-nav-num.correct.current, .exam-nav-num.wrong.current { color: #fff; }
+  .exam-nav-num:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .exam-nav-spacer { height: 120px; }
   .mark-btn.on-good { background: var(--green); border-color: var(--green); color: #fff; }
   .mark-btn.on-bad { background: var(--red); border-color: var(--red); color: #fff; }
   .result-correct { color: var(--green); font-weight: bold; }
@@ -93,6 +107,7 @@
   table.dash-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
   @media (max-width: 600px) {
     main { padding-left: 12px; padding-right: 12px; }
+    .exam-nav { left: 12px; right: 12px; }
   }
 </style>
 </head>
@@ -158,6 +173,7 @@ function saveScrollPos() { try { if (typeof window !== "undefined" && typeof win
 function restoreScrollPos(t) { try { var y = (getUiState().scroll || {})[t]; if (typeof y === "number" && typeof window !== "undefined" && typeof window.scrollTo === "function") window.scrollTo(0, y); } catch (e) {} }
 function showTab(t) {
   saveScrollPos();
+  examNavState = null; /* 离开测试视图就撤掉题目导航，滚动同步不再动作 */
   if (quizState) { quizSaveProgress(); quitQuizTimer(); quizState = null; } // 切走页签则暂停章节测试，断点已存，回来可续做
   if (fullState) { fullSaveProgress(); fullStopTimer(); fullState = null; } // 切走页签则暂停全书测试，断点已存，回来可续做
   curTab = t;
@@ -772,6 +788,98 @@ function renderProgress() {
   });
   document.getElementById("main").innerHTML = html; renderMath();
 }
+/* ============ 测试题目导航（章节测试/全书测试共用） ============ */
+// 吸底导航条：上一题/下一题 + 题号条。已答（答题区有内容）填色、未答空心、当前题号和题卡突出；
+// 结果页保留导航，题号按答对/答错上色，方便跳回错题看解析。
+var examNavState = null; /* {kind,total,current,qids,answered,marks,navUntil} */
+function examNavSetup(kind, questions, answers, marks) {
+  var qids = questions.map(function (x) { return x.qid; });
+  var keep = (examNavState && examNavState.kind === kind && examNavState.qids.join(",") === qids.join(",")) ? examNavState.current : 0;
+  examNavState = {
+    kind: kind, total: questions.length, qids: qids,
+    current: Math.max(0, Math.min(questions.length - 1, keep)),
+    answered: questions.map(function (x) { return !!(answers && String(answers[x.qid] || "").trim()); }),
+    marks: questions.map(function (x) { return (marks && (x.qid in marks)) ? !!marks[x.qid] : null; }),
+    navUntil: 0
+  };
+  return examNavState;
+}
+function examNavNumClass(i) {
+  var s = examNavState, cls = "exam-nav-num";
+  if (!s) return cls;
+  if (s.kind.indexOf("result") >= 0) cls += (s.marks[i] === true ? " correct" : " wrong");
+  else if (s.answered[i]) cls += " answered";
+  if (i === s.current) cls += " current";
+  return cls;
+}
+function examNavBarHTML() {
+  var s = examNavState;
+  if (!s || !s.total) return "";
+  var html = '<div class="exam-nav" id="examNav" aria-label="题目导航">'
+    + '<button class="btn ghost exam-nav-prev" id="examNavPrev" onclick="examNavStep(-1)"' + (s.current <= 0 ? ' disabled' : '') + '>上一题</button>'
+    + '<div class="exam-nav-nums" id="examNavNums">';
+  for (var i = 0; i < s.total; i++) {
+    html += '<button class="' + examNavNumClass(i) + '" id="examNavNum-' + i + '" onclick="examNavGo(' + i + ')" aria-label="跳到第 ' + (i + 1) + ' 题">' + (i + 1) + '</button>';
+  }
+  html += '</div><button class="btn exam-nav-next" id="examNavNext" onclick="examNavStep(1)"' + (s.current >= s.total - 1 ? ' disabled' : '') + '>下一题</button></div>';
+  return html;
+}
+function examNavRefresh() {
+  var s = examNavState;
+  if (!s) return;
+  for (var i = 0; i < s.total; i++) {
+    var num = document.getElementById("examNavNum-" + i);
+    if (num) num.className = examNavNumClass(i);
+    var card = document.getElementById("examQ-" + i);
+    if (card && card.classList) card.classList.toggle("current", i === s.current);
+  }
+  var prev = document.getElementById("examNavPrev"), next = document.getElementById("examNavNext");
+  if (prev) prev.disabled = s.current <= 0;
+  if (next) next.disabled = s.current >= s.total - 1;
+}
+function examNavGo(i) {
+  var s = examNavState;
+  if (!s) return;
+  s.current = Math.max(0, Math.min(s.total - 1, i | 0));
+  s.navUntil = Date.now() + 700; /* 平滑滚动途中先别让滚动同步把当前题改回去 */
+  examNavRefresh();
+  var card = document.getElementById("examQ-" + s.current);
+  if (card && typeof card.scrollIntoView === "function") {
+    try { card.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) { card.scrollIntoView(); }
+  }
+  var strip = document.getElementById("examNavNums"), num = document.getElementById("examNavNum-" + s.current);
+  if (strip && num && typeof num.offsetLeft === "number" && typeof strip.clientWidth === "number") {
+    strip.scrollLeft = Math.max(0, num.offsetLeft - strip.clientWidth / 2 + 22); /* 题号条跟着滚，当前题号露出来 */
+  }
+}
+function examNavStep(d) { if (examNavState) examNavGo(examNavState.current + d); }
+function examNavAnswered(qid, val) { /* 答题区输入时更新题号已答/未答颜色，不重渲染 */
+  var s = examNavState;
+  if (!s) return;
+  var i = s.qids.indexOf(qid);
+  if (i < 0) return;
+  s.answered[i] = !!String(val || "").trim();
+  examNavRefresh();
+}
+function examNavSyncFromScroll() { /* 手动滚动后，以滚到吸顶栏下方的最后一道题为当前题 */
+  var s = examNavState;
+  if (!s || Date.now() < s.navUntil) return;
+  var best = s.current;
+  for (var i = 0; i < s.total; i++) {
+    var card = document.getElementById("examQ-" + i);
+    if (card && typeof card.getBoundingClientRect === "function") {
+      if (card.getBoundingClientRect().top <= 120) best = i;
+    }
+  }
+  if (best !== s.current) { s.current = best; examNavRefresh(); }
+}
+var _examNavScrollQueued = false;
+function examNavOnScroll() {
+  if (!examNavState || _examNavScrollQueued) return;
+  _examNavScrollQueued = true;
+  var run = function () { _examNavScrollQueued = false; examNavSyncFromScroll(); };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(run); else run();
+}
 /* ============ 章节测试 ============ */
 // 每章 10 道题（基础 4、进阶 3、难题 3），满分 100 分，限时 30 分钟；
 // 练习题是开放题（证明/计算），没有选项，所以用自判分：自己做完对照答案点“我做对了/我做错了”，
@@ -841,7 +949,7 @@ function discardQuizProgress() {
   if (curTab === "chapters") renderChapter();
   else if (curTab === "home") renderHome();
 }
-function quizAnswer(qid, val) { if (!quizState) return; quizState.answers[qid] = val; quizSaveProgress(); }
+function quizAnswer(qid, val) { if (!quizState) return; quizState.answers[qid] = val; quizSaveProgress(); examNavAnswered(qid, val); }
 function quitQuizTimer() { if (quizState && quizState.timerId && typeof clearInterval === "function") clearInterval(quizState.timerId); if (quizState) quizState.timerId = null; }
 function quitQuiz() {
   if (quizState && quizHasWork(quizState) && !askConfirm("确定放弃本次章节测试吗？已写的作答和判分都会清掉。")) return;
@@ -867,6 +975,7 @@ function quizMark(qid, ok) {
 }
 function renderQuiz() {
   if (!quizState) return;
+  examNavSetup("quiz", quizState.questions, quizState.answers, quizState.marks);
   var c = CHAPTERS[quizState.ch - 1];
   var html = '<div class="card"><h2>第' + quizState.ch + '章章节测试 · ' + esc(c.title) + '</h2>'
     + '<p class="muted">共 ' + QUIZ_TOTAL + ' 道题（基础 4、进阶 3、难题 3）· 满分 100 分 · 限时 ' + QUIZ_MINUTES + ' 分钟</p>'
@@ -876,7 +985,7 @@ function renderQuiz() {
   quizState.questions.forEach(function (x, i) {
     var mk = quizState.marks[x.qid];
     var qzOpen = !!(quizState.open && quizState.open["qz-" + x.qid]);
-    html += '<div class="card"><p><b>第 ' + (i + 1) + ' 题</b> ' + levelBadge(x.level) + esc(x.q) + '</p>'
+    html += '<div class="card exam-q' + (i === examNavState.current ? ' current' : '') + '" id="examQ-' + i + '"><p><b>第 ' + (i + 1) + ' 题</b> ' + levelBadge(x.level) + esc(x.q) + '</p>'
       + '<p class="muted">' + esc(x.pt) + '</p>'
       + '<div class="answer-box"><textarea id="qzans-' + x.qid + '" placeholder="在这里写过程和答案，写完点看答案对照" oninput="quizAnswer(\'' + x.qid + '\', this.value)">' + esc(quizState.answers[x.qid] || "") + '</textarea></div>'
       + '<button class="btn small" data-label="看答案" onclick="toggleAns(\'qz-' + x.qid + '\', this)">' + (qzOpen ? "收起" : "看答案") + '</button>'
@@ -884,7 +993,8 @@ function renderQuiz() {
       + '<div class="row"><button id="mk-good-' + x.qid + '" class="btn small mark-btn' + (mk === true ? ' on-good' : '') + '" onclick="quizMark(\'' + x.qid + '\',true)">我做对了</button>'
       + '<button id="mk-bad-' + x.qid + '" class="btn small mark-btn' + (mk === false ? ' on-bad' : '') + '" onclick="quizMark(\'' + x.qid + '\',false)">我做错了</button></div></div>';
   });
-  html += '<div class="card"><button class="btn" onclick="submitQuiz()">交卷</button> <button class="btn ghost" onclick="quitQuiz()">放弃测试</button></div>';
+  html += '<div class="card"><button class="btn" onclick="submitQuiz()">交卷</button> <button class="btn ghost" onclick="quitQuiz()">放弃测试</button></div>'
+    + '<div class="exam-nav-spacer"></div>' + examNavBarHTML();
   document.getElementById("main").innerHTML = html; renderMath();
 }
 function submitQuiz(auto) {
@@ -905,18 +1015,20 @@ function submitQuiz(auto) {
     if (st.marks[x.qid] !== true) examAddMistake({ qid: x.qid, ch: st.ch, q: x.q, a: x.a, s: x.s }, String(st.answers[x.qid] || "").trim() || "未作答");
   });
   var chNum = st.ch;
+  examNavSetup("quiz-result", st.questions, st.answers, st.marks);
   var html = '<div class="card"><h2>第' + chNum + '章测试成绩' + (auto ? '（时间到自动交卷）' : '') + '</h2>'
     + '<p style="font-size:20px"><b>' + score + ' 分</b>（答对 ' + correct + ' / ' + st.questions.length + ' 题，用时 ' + fmtTime(usedSec) + '）</p>'
     + '<p class="muted">' + (score >= 60 ? '及格了，继续保持。' : '还没及格，看看错题再练一遍。') + '错题已自动进错题库。</p>'
     + '<div class="row"><button class="btn" onclick="startQuiz(' + chNum + ')">再考一次</button><button class="btn ghost" onclick="quitQuiz()">回章节</button></div></div>';
   st.questions.forEach(function (x, i) {
     var ok = st.marks[x.qid] === true;
-    html += '<div class="card"><p><b>第 ' + (i + 1) + ' 题</b> ' + levelBadge(x.level) + ' <span class="' + (ok ? 'result-correct' : 'result-wrong') + '">' + (ok ? '✓ 答对' : '✗ 答错') + '</span></p>'
+    html += '<div class="card exam-q' + (i === examNavState.current ? ' current' : '') + '" id="examQ-' + i + '"><p><b>第 ' + (i + 1) + ' 题</b> ' + levelBadge(x.level) + ' <span class="' + (ok ? 'result-correct' : 'result-wrong') + '">' + (ok ? '✓ 答对' : '✗ 答错') + '</span></p>'
       + '<p>' + esc(x.q) + '</p>'
       + '<p><b>你的作答：</b>' + esc(String(st.answers[x.qid] || "").trim() || "未作答") + '</p>'
       + '<div class="ans"><p><b>答案：</b>' + esc(x.a) + '</p>' + (x.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(x.approach) + '</div>' : '') + '<p><b>分步解析：</b>' + esc(x.s) + '</p></div>'
       + '</div>';
   });
+  html += '<div class="exam-nav-spacer"></div>' + examNavBarHTML();
   document.getElementById("main").innerHTML = html; renderMath();
 }
 /* ============ 全书测试（照英语页整套模考的路子：固定卷子 + 断点续做 + 考后记录） ============ */
@@ -989,7 +1101,7 @@ function fullMark(qid, ok) {
   if (c) c.textContent = "已判 " + Object.keys(fullState.marks).length + " / " + fullState.questions.length + " 题";
   fullSaveProgress(); // 每判一题实时存一次
 }
-function fullAnswer(qid, val) { if (!fullState) return; fullState.answers[qid] = val; fullSaveProgress(); }
+function fullAnswer(qid, val) { if (!fullState) return; fullState.answers[qid] = val; fullSaveProgress(); examNavAnswered(qid, val); }
 function startFullTest(setNo) {
   var old = fullLoadProgress();
   if (old && quizHasWork(old) && !askConfirm("上次第 " + old.set + " 套还没做完，重新开始会清掉上次的作答和判分，确定吗？")) return;
@@ -1035,6 +1147,7 @@ function showFullTest() { // 全书测试入口（首页卡片、看板按钮、
   updateMistakeCount();
 }
 function renderFullHome() {
+  examNavState = null;
   var recs = getFullRecords();
   var html = '<div class="card"><h2>全书测试</h2>'
     + '<p class="muted">20 道题 · 满分 100 分 · 限时 60 分钟 · 每题 5 分 · 先自己做题，再点“看答案”对照，点“我做对了 / 我做错了”自判分；没判分的题按答错算；时间到自动交卷。</p>'
@@ -1061,6 +1174,7 @@ function renderFullHome() {
 }
 function renderFullExam() {
   if (!fullState) return;
+  examNavSetup("full", fullState.questions, fullState.answers, fullState.marks);
   var html = '<div class="card"><h2>全书测试 · 第 ' + fullState.set + ' 套</h2>'
     + '<p class="muted">共 ' + FULL_TOTAL + ' 道题（第1章 4、第2章 4、第3章 2、第4章 3、第5章 4、第6章 3）· 满分 100 分 · 限时 ' + FULL_MINUTES + ' 分钟 · 每题 ' + FULL_POINTS + ' 分</p>'
     + '<p class="quiz-timer" id="fullTimer">剩余时间 ' + fmtTime(fullState.remaining) + '</p>'
@@ -1069,7 +1183,7 @@ function renderFullExam() {
   fullState.questions.forEach(function (x, i) {
     var mk = fullState.marks[x.qid];
     var ftOpen = !!(fullState.open && fullState.open["ft-" + x.qid]);
-    html += '<div class="card"><p><b>第 ' + (i + 1) + ' 题</b> <span class="badge ch">第' + x.ch + '章</span>' + levelBadge(x.level) + esc(x.q) + '</p>'
+    html += '<div class="card exam-q' + (i === examNavState.current ? ' current' : '') + '" id="examQ-' + i + '"><p><b>第 ' + (i + 1) + ' 题</b> <span class="badge ch">第' + x.ch + '章</span>' + levelBadge(x.level) + esc(x.q) + '</p>'
       + '<p class="muted">' + esc(x.pt) + '</p>'
       + '<div class="answer-box"><textarea id="ftans-' + x.qid + '" placeholder="在这里写过程和答案，写完点看答案对照" oninput="fullAnswer(\'' + x.qid + '\', this.value)">' + esc(fullState.answers[x.qid] || "") + '</textarea></div>'
       + '<button class="btn small" data-label="看答案" onclick="toggleAns(\'ft-' + x.qid + '\', this)">' + (ftOpen ? "收起" : "看答案") + '</button>'
@@ -1077,7 +1191,8 @@ function renderFullExam() {
       + '<div class="row"><button id="mkf-good-' + x.qid + '" class="btn small mark-btn' + (mk === true ? ' on-good' : '') + '" onclick="fullMark(\'' + x.qid + '\',true)">我做对了</button>'
       + '<button id="mkf-bad-' + x.qid + '" class="btn small mark-btn' + (mk === false ? ' on-bad' : '') + '" onclick="fullMark(\'' + x.qid + '\',false)">我做错了</button></div></div>';
   });
-  html += '<div class="card"><button class="btn" onclick="submitFull(false)">交卷</button> <button class="btn ghost" onclick="if(confirm(\'确定放弃本次测试吗？已判的分和倒计时都会清掉。\')){fullDiscard()}">放弃本次测试</button></div>';
+  html += '<div class="card"><button class="btn" onclick="submitFull(false)">交卷</button> <button class="btn ghost" onclick="if(confirm(\'确定放弃本次测试吗？已判的分和倒计时都会清掉。\')){fullDiscard()}">放弃本次测试</button></div>'
+    + '<div class="exam-nav-spacer"></div>' + examNavBarHTML();
   document.getElementById("main").innerHTML = html; renderMath();
 }
 function submitFull(auto) {
@@ -1102,6 +1217,7 @@ function submitFull(auto) {
     if (st.marks[x.qid] !== true) examAddMistake({ qid: x.qid, ch: x.ch, q: x.q, a: x.a, s: x.s }, String(st.answers[x.qid] || "").trim() || "未作答");
   });
   var setNo = st.set, qs = st.questions, marks = st.marks;
+  examNavSetup("full-result", qs, st.answers, marks);
   var html = '<div class="card"><h2>全书测试成绩 · 第 ' + setNo + ' 套' + (auto ? '（时间到自动交卷）' : '') + '</h2>'
     + '<p style="font-size:20px"><b>' + score + ' 分</b>（答对 ' + correct + ' / ' + qs.length + ' 题，用时 ' + fmtTime(usedSec) + '）</p>'
     + '<p class="muted">' + (score >= 60 ? '及格了，继续保持。' : '还没及格，看看错题再练一遍。') + '错题已自动进错题库。</p>'
@@ -1109,12 +1225,13 @@ function submitFull(auto) {
     + '<div class="row"><button class="btn" onclick="showFullTest()">再考一套</button><button class="btn ghost" onclick="showTab(\'progress\')">去看进度看板</button></div></div>';
   qs.forEach(function (x, i) {
     var ok = marks[x.qid] === true;
-    html += '<div class="card"><p><b>第 ' + (i + 1) + ' 题</b> <span class="badge ch">第' + x.ch + '章</span>' + levelBadge(x.level) + ' <span class="' + (ok ? 'result-correct' : 'result-wrong') + '">' + (ok ? '✓ 答对' : '✗ 答错') + '</span></p>'
+    html += '<div class="card exam-q' + (i === examNavState.current ? ' current' : '') + '" id="examQ-' + i + '"><p><b>第 ' + (i + 1) + ' 题</b> <span class="badge ch">第' + x.ch + '章</span>' + levelBadge(x.level) + ' <span class="' + (ok ? 'result-correct' : 'result-wrong') + '">' + (ok ? '✓ 答对' : '✗ 答错') + '</span></p>'
       + '<p>' + esc(x.q) + '</p>'
       + '<p><b>你的作答：</b>' + esc(String(st.answers[x.qid] || "").trim() || "未作答") + '</p>'
       + '<div class="ans"><p><b>答案：</b>' + esc(x.a) + '</p>' + (x.approach ? '<div class="approach-box"><b>总体思路：</b>' + esc(x.approach) + '</div>' : '') + '<p><b>分步解析：</b>' + esc(x.s) + '</p></div>'
       + '</div>';
   });
+  html += '<div class="exam-nav-spacer"></div>' + examNavBarHTML();
   document.getElementById("main").innerHTML = html; renderMath();
 }
 /* ============ 进度看板用的统计（只读已有 key + 新的 la-full-records，不改任何记录） ============ */
@@ -1169,6 +1286,7 @@ function dashMarkMastered(id) {
 /* ============ 启动 ============ */
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("beforeunload", function () { saveScrollPos(); if (quizState) quizSaveProgress(); if (fullState) fullSaveProgress(); });
+  window.addEventListener("scroll", examNavOnScroll, { passive: true }); /* 手动滚动后同步当前题，上一题/下一题对得上 */
 }
 showTab("home");
 syncMistakesFromDB(); /* 开着后端时把数据库里的错题合并进来；没开也无影响 */
