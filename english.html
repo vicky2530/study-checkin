@@ -175,6 +175,21 @@
   .dict-row .res { font-size: 13px; margin-top: 4px; }
   .dict-row .res.ok { color: var(--green); }
   .dict-row .res.no { color: var(--red); }
+  /* 跳题导航：吸底上一题/下一题 + 题号（已答填色、未答空心、当前描边），没答也能跳过 */
+  .qnav { position: sticky; bottom: 10px; z-index: 8; background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 8px; margin: 14px 0; box-shadow: 0 4px 16px rgba(46,50,69,0.14); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .qnav .btn { min-height: 44px; margin: 0; padding: 10px 18px; font-size: 15px; }
+  .qnav-nums { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 140px; }
+  .qnav-num { min-width: 44px; min-height: 44px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--muted); font-size: 14px; cursor: pointer; }
+  .qnav-num.done { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: bold; }
+  .qnav-num.cur { outline: 3px solid var(--amber); outline-offset: 1px; color: var(--text); font-weight: bold; }
+  .qnav-num.done.cur { color: #fff; }
+  .qnav-status { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .q-anchor { scroll-margin-top: 70px; }
+  .q-anchor.qnav-cur { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 8px; }
+  .btn { min-height: 44px; }
+  .btn.small { min-height: 44px; }
+  .opt { min-height: 44px; }
+  .chips button { min-height: 44px; }
   @media (max-width: 600px) {
     main { padding-left: 12px; padding-right: 12px; }
     header h1 { font-size: 19px; }
@@ -241,6 +256,80 @@ var KEY_MMARKS = "eng-matching-marks";
 var KEY_INK = "eng-ink"; /* 手写笔迹：{篇章 key: [{color,width,pts:[[x,y],...]}]} */
 var KEY_PEN_COLOR = "eng-pen-color"; /* 当前标记颜色 */
 var KEY_ATTEMPTS = "eng-attempts"; /* 做题记录（新增，只供进度看板统计）：[{module, qid, correct: true|false|null, ts}] */
+var KEY_QDRAFT = "eng-qdrafts"; /* 跳题改造新增：各答题场景作答草稿+当前位置 {场景key: 草稿, "pos:场景": 题号}，退出/刷新回来接着答 */
+
+/* ============ 跳题导航（所有答题场景共用）：上一题/下一题一直都在，没答也能跳过；跳过不判分，回来补答 ============ */
+var qnavCur = {}; /* scope -> 当前题下标 */
+var qnavTotals = {}; /* scope -> 总题数 */
+function qDraftAll() { return loadJSON(KEY_QDRAFT, {}); }
+function qDraftGet(k, f) { var a = qDraftAll(); return Object.prototype.hasOwnProperty.call(a, k) ? a[k] : f; }
+function qDraftSet(k, v) { var a = qDraftAll(); a[k] = v; try { saveJSON(KEY_QDRAFT, a); } catch (e) {} }
+function qnavRestore(scope) {
+  if (qnavCur[scope] == null) qnavCur[scope] = qDraftGet("pos:" + scope, 0) || 0;
+  return qnavCur[scope];
+}
+function qAnchorAttrs(scope, i, extraCls) {
+  return ' id="q-' + scope + '-' + i + '" class="q-anchor' + (extraCls ? " " + extraCls : "") + (qnavCur[scope] === i ? " qnav-cur" : "") + '"';
+}
+/* answered: 布尔数组（已答填色）；labels: 可选题号显示（如选词填空 26–35、模考阅读 26–55） */
+function qnavHTML(scope, total, answered, labels) {
+  if (!total) return "";
+  qnavTotals[scope] = total;
+  qnavRestore(scope);
+  var cur = Math.min(Math.max(qnavCur[scope], 0), total - 1);
+  qnavCur[scope] = cur;
+  var done = 0;
+  (answered || []).forEach(function (x) { if (x) done++; });
+  var html = '<div class="qnav" id="qnav-' + scope + '">';
+  html += '<button class="btn ghost" onclick="qnavGo(\'' + scope + '\',' + (cur - 1) + ')"' + (cur <= 0 ? " disabled" : "") + '>上一题</button>';
+  html += '<div class="qnav-nums">';
+  for (var i = 0; i < total; i++) {
+    html += '<button class="qnav-num' + (answered && answered[i] ? " done" : "") + (i === cur ? " cur" : "") + '" onclick="qnavGo(\'' + scope + '\',' + i + ')">' + (labels ? labels[i] : i + 1) + '</button>';
+  }
+  html += '</div>';
+  html += '<span class="qnav-status">第 ' + (cur + 1) + ' / ' + total + ' 题 · 已答 ' + done + '</span>';
+  html += '<button class="btn" onclick="qnavGo(\'' + scope + '\',' + (cur + 1) + ')"' + (cur >= total - 1 ? " disabled" : "") + '>下一题</button>';
+  html += '</div>';
+  return html;
+}
+function qnavScrollTo(scope, idx) {
+  var el = document.getElementById("q-" + scope + "-" + idx);
+  if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+/* 跳到第 idx 题（0 起）：只挪位置，不判分、不进错题/生词；位置落盘，刷新回来还在 */
+function qnavGo(scope, idx) {
+  var total = qnavTotals[scope] || 0;
+  if (total) idx = Math.min(Math.max(idx, 0), total - 1);
+  if (idx < 0) idx = 0;
+  qnavCur[scope] = idx;
+  qDraftSet("pos:" + scope, idx);
+  if (typeof window !== "undefined") window.__qnavLast = { scope: scope, idx: idx };
+  /* 选词填空：跳题=选中那个空（没填也能先跳过去），重渲染后滚到空位 */
+  if (scope.indexOf("c-") === 0 && typeof curClozeEpisode !== "undefined" && curClozeEpisode) {
+    curClozeBlank = idx;
+    if (typeof saveClozeDraft === "function") saveClozeDraft();
+    renderPractice();
+    qnavScrollTo(scope, idx);
+    return;
+  }
+  qnavScrollTo(scope, idx);
+  /* 同步高亮/题号状态（不重渲染，不丢输入焦点和滚动） */
+  if (document.querySelectorAll) {
+    var anchors = document.querySelectorAll('[id^="q-' + scope + '-"]');
+    for (var i = 0; i < anchors.length; i++) {
+      if (anchors[i].classList) anchors[i].classList.toggle("qnav-cur", anchors[i].id === "q-" + scope + "-" + idx);
+    }
+    var nav = document.getElementById("qnav-" + scope);
+    if (nav && nav.querySelectorAll) {
+      var nums = nav.querySelectorAll(".qnav-num");
+      for (var j = 0; j < nums.length; j++) { if (nums[j].classList) nums[j].classList.toggle("cur", j === idx); }
+      var btns = nav.querySelectorAll(".btn");
+      if (btns.length >= 2) { btns[0].disabled = idx <= 0; btns[1].disabled = total > 0 && idx >= total - 1; }
+      var st = nav.querySelector(".qnav-status");
+      if (st && total) st.textContent = st.textContent.replace(/第 \d+ \//, "第 " + (idx + 1) + " /");
+    }
+  }
+}
 
 /* 标记颜色：默认 + 蓝/红/绿/橙/紫；hl 是荧光背景色，ul 是下划线颜色 */
 var PEN_COLORS = {
@@ -523,7 +612,9 @@ function dashProgBar(frac) {
      所以算不出“这道题这周该不该检”，未掌握的错题都算今天待复习）
    - 今天该复习的单词算不出来：默写结果只存在内存（dictState），刷新就没了；eng-attempts 也不记单词默写；
      页面不知道你哪天学了哪天的词，所以这一类不列、不硬编，只列上面两类。 */
-var reviewWordState = {}; /* 错词默写状态（只留当前页，刷新清空）：{错词 id: {status:'ok'|'wrong', input}} */
+var reviewWordState = qDraftGet("review-state", {}); /* 错词默写状态，落盘：退出/刷新回来接着复习 */
+function reviewDraftInput(id, v) { var a = qDraftGet("review-input", {}); a[id] = v; qDraftSet("review-input", a); }
+function saveReviewState() { qDraftSet("review-state", reviewWordState); }
 function todayReviewData() {
   var words = getWrongWords().filter(function (x) { return !x.mastered; });
   var mistakes = getMistakes().filter(function (x) { return !x.mastered; });
@@ -539,10 +630,12 @@ function reviewWordCheck(id) {
   var ok = v.toLowerCase() === String(w.word || "").toLowerCase();
   reviewWordState[id] = { status: ok ? "ok" : "wrong", input: v };
   if (ok) { setWrongMastered(id, true); delete reviewWordState[id]; }
+  saveReviewState();
   renderDashboard();
 }
 function reviewWordSkip(id) {
   reviewWordState[id] = { status: "wrong", input: "" };
+  saveReviewState();
   renderDashboard();
 }
 function reviewMistakeDone(id) {
@@ -565,10 +658,10 @@ function renderTodayReview() {
     html += '<p class="muted">错词清完了。</p>';
   } else {
     html += '<p class="muted">只给词性和中文，写出英文；默对了自动标掌握，默错了会告诉你正确答案。</p>';
-    d.words.forEach(function (x) {
+    d.words.forEach(function (x, xi) {
       var st = reviewWordState[x.id];
-      html += '<div class="dict-row"><div class="q"><b>' + esc(x.pos || "") + '</b> ' + esc(x.meaning || "") + (x.source ? ' <span class="badge src">' + esc(x.source) + '</span>' : '') + '</div>';
-      html += '<input type="text" id="rvw-' + x.id + '" placeholder="写出英文单词" value="' + esc(st ? st.input || "" : "") + '">';
+      html += '<div' + qAnchorAttrs("review", xi, "dict-row") + '><div class="q"><b>' + esc(x.pos || "") + '</b> ' + esc(x.meaning || "") + (x.source ? ' <span class="badge src">' + esc(x.source) + '</span>' : '') + '</div>';
+      html += '<input type="text" id="rvw-' + x.id + '" placeholder="写出英文单词（不会先点下一题跳过）" oninput="reviewDraftInput(\'' + x.id + '\',this.value)" value="' + esc(st ? st.input || "" : (qDraftGet("review-input", {})[x.id] || "")) + '">';
       html += ' <button class="btn small" onclick="reviewWordCheck(\'' + x.id + '\')">检查</button> ';
       html += '<button class="btn ghost small" onclick="reviewWordSkip(\'' + x.id + '\')">不会</button> ';
       html += '<button class="btn ghost small" onclick="speakWordTwice(\'' + esc(x.word).replace(/'/g, "\\'") + '\')">读音</button> ';
@@ -585,13 +678,14 @@ function renderTodayReview() {
     html += '<p class="muted">错题清完了。</p>';
   } else {
     html += '<p class="muted">点“去重做”到错题库看题面和解析；做会了点“标为已掌握”。错题库没有记每道题的检错日期，所以未掌握的错题都算今天待复习。</p>';
-    d.mistakes.forEach(function (x) {
+    d.mistakes.forEach(function (x, xi) {
       var mname = (moduleById(x.module) || {}).name || x.module || "";
-      html += '<div class="dict-row"><div class="q"><b>' + esc(x.title || "") + '</b> <span class="badge topic">' + esc(mname) + '</span></div>';
+      html += '<div' + qAnchorAttrs("review", d.words.length + xi, "dict-row") + '><div class="q"><b>' + esc(x.title || "") + '</b> <span class="badge topic">' + esc(mname) + '</span></div>';
       html += '<div><button class="btn small" onclick="switchTab(\'mistakes\')">去重做</button> ';
       html += '<button class="btn ghost small" onclick="reviewMistakeDone(\'' + x.id + '\')">标为已掌握</button></div></div>';
     });
   }
+  html += qnavHTML("review", total, d.words.map(function (x) { return !!reviewWordState[x.id] || !!((qDraftGet("review-input", {})[x.id] || "").trim()); }).concat(d.mistakes.map(function () { return false; })));
   html += '<p class="muted">今天该复习哪天的单词算不出来：页面没有记你哪天学了哪天的词（默写结果只留在当前页面，刷新就没了），想复习哪天的词去单词页选那天默写。</p>';
   html += '</div>';
   return html;
@@ -663,7 +757,9 @@ var VB_MODULES = [
 ];
 var curVBFilter = "all"; /* all 全部 | listening 听力 | reading 仔细阅读 | cloze 选词填空 | matching 长篇匹配 */
 var curVBShow = "todo"; /* todo 只看未掌握 | all 全部 */
-var vbDictState = {}; /* 生词默写状态（只留当前页，刷新清空）：{小写单词: {status:'ok'|'wrong', input}} */
+var vbDictState = qDraftGet("vocab-state", {}); /* 生词默写状态，落盘：退出/刷新回来接着默 */
+function vbDraftInput(key, v) { var a = qDraftGet("vocab-input", {}); a[key] = v; qDraftSet("vocab-input", a); }
+function saveVbState() { qDraftSet("vocab-state", vbDictState); }
 function vocabVersionName(list, id) {
   for (var i = 0; i < list.length; i++) { if (list[i].id === id) return list[i].name; }
   return id;
@@ -736,10 +832,12 @@ function vbWordCheck(wordKey) {
   var ok = v.toLowerCase() === wordKey;
   vbDictState[wordKey] = { status: ok ? "ok" : "wrong", input: v };
   if (ok) { setVocabWordMastered(wordKey, true); delete vbDictState[wordKey]; }
+  saveVbState();
   renderVocabBoard();
 }
 function vbWordSkip(wordKey) {
   vbDictState[wordKey] = { status: "wrong", input: "" };
+  saveVbState();
   renderVocabBoard();
 }
 function renderVocabBoard() {
@@ -776,15 +874,15 @@ function renderVocabBoard() {
     return;
   }
   html += '<p class="muted">只给词性和中文，写出英文；默对了自动标掌握，默错了会告诉你正确答案。每个词都能听读音、看例句。</p>';
-  list.forEach(function (g) {
+  list.forEach(function (g, gi) {
     var hit = lookupLocal(g.word);
     var st = vbDictState[g.key];
-    html += '<div class="dict-row"><div class="q"><b>' + esc(g.word) + '</b> ' + (hit && hit.phon ? '<span class="muted">' + esc(hit.phon) + '</span> ' : '') + '<span style="color:var(--accent)">' + esc(g.pos || "") + '</span> ' + esc(g.meaning || "") + (g.mastered ? ' <span class="done-mark">已掌握</span>' : '') + ' <span class="badge src">出现 ' + g.count + ' 次</span></div>';
+    html += '<div' + qAnchorAttrs("vocab", gi, "dict-row") + '><div class="q"><b>' + esc(g.word) + '</b> ' + (hit && hit.phon ? '<span class="muted">' + esc(hit.phon) + '</span> ' : '') + '<span style="color:var(--accent)">' + esc(g.pos || "") + '</span> ' + esc(g.meaning || "") + (g.mastered ? ' <span class="done-mark">已掌握</span>' : '') + ' <span class="badge src">出现 ' + g.count + ' 次</span></div>';
     html += '<div class="muted">来源：' + g.sources.map(function (s) { return esc(s.label) + (s.n > 1 ? " ×" + s.n : ""); }).join("；") + '</div>';
     if (hit && hit.examples && hit.examples.length) {
       html += '<p class="muted">' + esc(hit.examples[0].en || "") + (hit.examples[0].zh ? '<br>' + esc(hit.examples[0].zh) : '') + '</p>';
     }
-    html += '<input type="text" id="vbd-' + g.key + '" placeholder="默写：写出英文单词" value="' + esc(st ? st.input || "" : "") + '">';
+    html += '<input type="text" id="vbd-' + g.key + '" placeholder="默写：写出英文单词（不会先点下一题跳过）" oninput="vbDraftInput(\'' + g.key + '\',this.value)" value="' + esc(st ? st.input || "" : (qDraftGet("vocab-input", {})[g.key] || "")) + '">';
     html += ' <button class="btn small" onclick="vbWordCheck(\'' + g.key + '\')">检查</button> ';
     html += '<button class="btn ghost small" onclick="vbWordSkip(\'' + g.key + '\')">不会</button> ';
     html += '<button class="btn ghost small" onclick="speakWordTwice(\'' + esc(g.word).replace(/'/g, "\\'") + '\')">读音</button> ';
@@ -795,6 +893,7 @@ function renderVocabBoard() {
     }
     html += '</div>';
   });
+  html += qnavHTML("vocab", list.length, list.map(function (g) { return !!vbDictState[g.key] || g.mastered || !!((qDraftGet("vocab-input", {})[g.key] || "").trim()); }));
   html += '</div>';
   $("view-vocab").innerHTML = html;
 }
@@ -1138,6 +1237,10 @@ function mockGoSection(idx) {
 function mockSetAnswer(qid, letter) {
   if (!mock || mock.submitted) return;
   mock.answers[qid] = letter;
+  var secId = MOCK_SECTIONS[mock.sectionIdx].id;
+  var list = secId === "listening" ? mock.paper.listening : mock.paper.reading;
+  var pre = secId === "listening" ? "L" : "R";
+  (list || []).forEach(function (it, i) { if (pre + it.no === qid) { qnavCur.mock = i; qDraftSet("pos:mock", i); } });
   mockSaveProgress(); /* 每答一题实时存一次 */
   renderMock();
 }
@@ -1264,8 +1367,8 @@ function mockTimerHTML() {
     '<span class="t' + (secLeft <= 60 ? " warn" : "") + '">本部分剩余 <b id="mock-sec-left">' + mockFmt(secLeft) + '</b></span>' +
     '<span class="t">第 ' + (mock.sectionIdx + 1) + ' / 4 部分</span></div>';
 }
-function mockOptQ(qid, no, prompt, options) {
-  var html = '<div class="mock-q"><p><span class="qno">' + no + '.</span> ' + esc(prompt || "") + "</p>";
+function mockOptQ(qid, no, prompt, options, idx) {
+  var html = '<div' + (idx == null ? ' class="mock-q"' : qAnchorAttrs("mock", idx, "mock-q")) + '><p><span class="qno">' + no + '.</span> ' + esc(prompt || "") + "</p>";
   (options || []).forEach(function (op, oi) {
     var letter = "ABCD"[oi];
     var cls = "opt";
@@ -1295,7 +1398,7 @@ function mockClozeHTML(ep) {
       var num = +m[1];
       var qid = "R" + num;
       var cur = mock.answers[qid] || "";
-      html += '<select onchange="mockSetAnswer(\'' + qid + '\', this.value)" style="width:auto;min-width:120px;display:inline-block;margin:0 2px">';
+      html += '<select id="q-mock-' + (num - 26) + '" class="q-anchor" onchange="mockSetAnswer(\'' + qid + '\', this.value)" style="width:auto;min-width:120px;display:inline-block;margin:0 2px">';
       html += '<option value="">-- ' + num + ' --</option>';
       (ep.bank || []).forEach(function (w, i) {
         var letter = "ABCDEFGHIJKLMNO"[i];
@@ -1313,17 +1416,17 @@ function mockWritingHTML() {
   if (!q) return '<p class="muted">写作题加载失败。</p>';
   var html = '<p class="muted">' + (q.kind === "real" ? "真题 · " + esc(q.source || "") : "模拟题") + (q.type ? " · " + esc(q.type) : "") + ' · 120–180 词 · 30 分钟</p>';
   html += "<h3>题目要求</h3><pre class=\"light\">" + mockTappableInline(q.prompt || "") + "</pre>";
-  html += "<h3>你的作文</h3>";
+  html += '<div' + qAnchorAttrs("mock", 0) + '><h3>你的作文</h3>';
   html += '<textarea id="mock-w" oninput="mock.writingText=this.value;mockSaveProgress();var c=document.getElementById(\'mock-w-count\');if(c)c.textContent=wCountWords(this.value)+\' 词\'" placeholder="在这里写你的作文……">' + esc(mock.writingText || "") + "</textarea>";
-  html += '<p class="muted">已写 <b id="mock-w-count">' + wCountWords(mock.writingText || "") + ' 词</b>（要求 120–180 词）</p>';
+  html += '<p class="muted">已写 <b id="mock-w-count">' + wCountWords(mock.writingText || "") + ' 词</b>（要求 120–180 词）</p></div>';
   return html;
 }
 function mockTranslationHTML() {
   var it = trFind(mock.paper.translation.tab, mock.paper.translation.id);
   if (!it) return '<p class="muted">翻译题加载失败。</p>';
   var html = "<h3>中文原文</h3><pre class=\"light\">" + esc(it.chinese || "") + "</pre>";
-  html += "<h3>你的译文</h3>";
-  html += '<textarea id="mock-t" oninput="mock.translationText=this.value;mockSaveProgress()" placeholder="在这里写你的英文译文……">' + esc(mock.translationText || "") + "</textarea>";
+  html += '<div' + qAnchorAttrs("mock", 0) + '><h3>你的译文</h3>';
+  html += '<textarea id="mock-t" oninput="mock.translationText=this.value;mockSaveProgress()" placeholder="在这里写你的英文译文……">' + esc(mock.translationText || "") + "</textarea></div>";
   return html;
 }
 function mockListeningHTML() {
@@ -1352,7 +1455,7 @@ function mockListeningHTML() {
       group.forEach(function (it) {
         var q = mockListeningQ(it);
         if (!q) return;
-        html += mockOptQ("L" + it.no, it.no, q.prompt, q.options);
+        html += mockOptQ("L" + it.no, it.no, q.prompt, q.options, mock.paper.listening.indexOf(it));
       });
       html += "</div>";
     });
@@ -1390,7 +1493,7 @@ function mockReadingHTML() {
       mItems.forEach(function (it) {
         var q = mockReadingQ(it);
         if (!q) return;
-        html += '<div class="mock-q"><p><span class="qno">' + it.no + '.</span> ' + esc(q.statement || "") + "</p>";
+        html += '<div' + qAnchorAttrs("mock", 10 + mItems.indexOf(it), "mock-q") + '><p><span class="qno">' + it.no + '.</span> ' + esc(q.statement || "") + "</p>";
         html += '<select onchange="mockSetAnswer(\'R' + it.no + '\', this.value)" style="width:auto;min-width:200px;display:inline-block">';
         html += '<option value="">-- 选一段 --</option>';
         (ep2.paragraphs || []).forEach(function (p) {
@@ -1420,7 +1523,7 @@ function mockReadingHTML() {
       group.forEach(function (it) {
         var q = mockReadingQ(it);
         if (!q) return;
-        html += mockOptQ("R" + it.no, it.no, q.prompt, q.options);
+        html += mockOptQ("R" + it.no, it.no, q.prompt, q.options, 20 + cItems.indexOf(it));
       });
       html += "</div>";
     });
@@ -1463,6 +1566,19 @@ function renderMockHome() {
   }
   $("view-mock").innerHTML = html;
 }
+/* 模考题号导航：本部分内上一题/下一题+题号（已答填色），没答也能跳过回头补；答案本来就实时存断点 */
+function mockNavHTML() {
+  var sec = MOCK_SECTIONS[mock.sectionIdx];
+  var answered = [], labels = [];
+  if (sec.id === "writing") { answered = [!!(mock.writingText || "").trim()]; labels = [1]; }
+  else if (sec.id === "translation") { answered = [!!(mock.translationText || "").trim()]; labels = [1]; }
+  else if (sec.id === "listening") {
+    mock.paper.listening.forEach(function (it) { answered.push(!!mock.answers["L" + it.no]); labels.push(it.no); });
+  } else {
+    mock.paper.reading.forEach(function (it) { answered.push(!!mock.answers["R" + it.no]); labels.push(it.no); });
+  }
+  return qnavHTML("mock", answered.length, answered, labels);
+}
 function renderMockExam() {
   var sec = MOCK_SECTIONS[mock.sectionIdx];
   var html = mockTimerHTML();
@@ -1476,6 +1592,7 @@ function renderMockExam() {
   else if (sec.id === "reading") html += mockReadingHTML();
   else html += mockTranslationHTML();
   html += "</div>";
+  html += mockNavHTML();
   html += '<div style="margin-top:12px">';
   if (mock.sectionIdx < MOCK_SECTIONS.length - 1) {
     html += '<button class="btn" onclick="mockGoSection(' + (mock.sectionIdx + 1) + ')">下一部分：' + MOCK_SECTIONS[mock.sectionIdx + 1].name + '</button> ';
@@ -1994,7 +2111,7 @@ function renderLearn() {
   if (!m) { $("view-learn").innerHTML = html + '<div class="card">知识点数据尚未加载。</div>'; return; }
   html += '<div class="card"><h2>' + esc(m.name) + "</h2><p class=\"muted\">" + esc(m.tagline || "") + "</p></div>";
   (m.points || []).forEach(function (p, idx) {
-    html += '<div class="card"><h2>' + (idx + 1) + ". " + esc(p.title) + "</h2>";
+    html += '<div' + qAnchorAttrs("learn-" + m.id, idx, "card") + '><h2>' + (idx + 1) + ". " + esc(p.title) + "</h2>";
     if (p.intro) html += '<p class="muted">' + esc(p.intro) + "</p>";
     (p.detail || []).forEach(function (para) {
       html += '<div class="explain-sec"><p>' + esc(para) + "</p></div>";
@@ -2011,6 +2128,7 @@ function renderLearn() {
     }
     html += "</div>";
   });
+  html += qnavHTML("learn-" + m.id, (m.points || []).length, (m.points || []).map(function () { return false; }));
   var lm = { listening: "去听力练习", reading: "去阅读练习", matching: "去长篇匹配练习" };
   if (lm[m.id]) {
     html += '<div class="card"><button class="btn" onclick="goPractice(\'' + m.id + '\')">' + lm[m.id] + " →</button></div>";
@@ -2026,16 +2144,23 @@ function goPractice(mid) {
 
 <script>
 /* ============ 单词 ============ */
-var curWordDay = 1;
-var curPhraseDay = 1;
+var curWordDay = qDraftGet("words-day", 1) || 1;
+var curPhraseDay = qDraftGet("phrases-day", 1) || 1;
 var curWWFilter = "all";
-var dictState = {}; /* key: day-wordIndex -> {status: 'ok'|'wrong'|'skip', input} */
-var phraseDictState = {};
+var dictState = qDraftGet("words-dict", {}); /* key: day-wordIndex -> {status,input}，落盘：退出/刷新回来接着默 */
+var phraseDictState = qDraftGet("phrases-dict", {});
+var dictDrafts = qDraftGet("words-draft-input", {}); /* 没点检查的输入也存，跳过回来还在 */
+var phraseDrafts = qDraftGet("phrases-draft-input", {});
+function saveDictState() { qDraftSet("words-dict", dictState); qDraftSet("phrases-dict", phraseDictState); }
+function dictDraftInput(day, i, v) { dictDrafts[day + "-" + i] = v; qDraftSet("words-draft-input", dictDrafts); }
+function phraseDraftInput(day, i, v) { phraseDrafts[day + "-" + i] = v; qDraftSet("phrases-draft-input", phraseDrafts); }
+function setWordDay(v) { curWordDay = +v; qDraftSet("words-day", curWordDay); qnavCur.words = 0; renderWords(); }
+function setPhraseDay(v) { curPhraseDay = +v; qDraftSet("phrases-day", curPhraseDay); qnavCur.phrases = 0; renderWords(); }
 
 function renderWords() {
   var days = window.ENG_WORD_DAYS || [];
   var html = '<div class="card"><h2>四级核心词汇</h2><p class="muted">100 天 × 每天 20 词，共 2000 词（星火《30天突破（四级）必考词汇》）。每天跟读 + 默写，默错和默不出来的进错词库。</p></div>';
-  html += '<div class="card"><label>选择天数</label><select id="word-day-sel" onchange="curWordDay=+this.value;dictState={};renderWords()">';
+  html += '<div class="card"><label>选择天数</label><select id="word-day-sel" onchange="setWordDay(this.value)">';
   days.forEach(function (d) {
     html += '<option value="' + d.day + '"' + (d.day === curWordDay ? " selected" : "") + ">Day " + d.day + "</option>";
   });
@@ -2052,7 +2177,7 @@ function renderWords() {
     html += '<h3 style="margin-top:16px">默写练习（只给词性 + 中文，写出英文）</h3><p class="muted">写完点“检查”，不会的点“不会”，都会进错词库。</p>';
     (day.words || []).forEach(function (w, i) {
       var st = dictState[day.day + "-" + i];
-      html += '<div class="dict-row"><div class="q"><b>' + (i + 1) + '.</b> ' + esc(w.pos || "") + " " + esc(w.meaning || "") + '</div><input type="text" id="dict-' + i + '" placeholder="写出英文单词" ' + (st ? 'value="' + esc(st.input || "") + '" disabled' : "") + '>';
+      html += '<div' + qAnchorAttrs("words", i, "dict-row") + '><div class="q"><b>' + (i + 1) + '.</b> ' + esc(w.pos || "") + " " + esc(w.meaning || "") + '</div><input type="text" id="dict-' + i + '" placeholder="写出英文单词（不会先点下一题跳过）" oninput="dictDraftInput(' + day.day + ',' + i + ',this.value)" value="' + esc(st ? st.input || "" : dictDrafts[day.day + "-" + i] || "") + '"' + (st ? " disabled" : "") + '>';
       html += '<button class="btn small" onclick="checkDict(' + day.day + "," + i + ",'" + esc(w.w).replace(/'/g, "\\'") + "','" + esc(w.pos || "").replace(/'/g, "\\'") + "','" + esc(w.meaning || "").replace(/'/g, "\\'") + '\')" ' + (st ? "disabled" : "") + '>检查</button> ';
       html += '<button class="btn ghost small" onclick="skipDict(' + day.day + "," + i + ",'" + esc(w.w).replace(/'/g, "\\'") + "','" + esc(w.pos || "").replace(/'/g, "\\'") + "','" + esc(w.meaning || "").replace(/'/g, "\\'") + '\')" ' + (st ? "disabled" : "") + '>不会</button>';
       if (st) {
@@ -2060,6 +2185,7 @@ function renderWords() {
       }
       html += "</div>";
     });
+    html += qnavHTML("words", (day.words || []).length, (day.words || []).map(function (w, i) { return !!dictState[day.day + "-" + i] || !!(dictDrafts[day.day + "-" + i] || "").trim(); }));
     var done = Object.keys(dictState).filter(function (k) { return k.indexOf(day.day + "-") === 0; }).length;
     var okN = Object.keys(dictState).filter(function (k) { return k.indexOf(day.day + "-") === 0 && dictState[k].status === "ok"; }).length;
     if (done) html += '<p class="muted">本天默写进度：' + okN + " / " + done + " 答对（共 20 个）</p>";
@@ -2069,7 +2195,7 @@ function renderWords() {
   /* 词组与短语 */
   var pdays = window.ENG_PHRASE_DAYS || [];
   html += '<div class="card"><h2>词组与短语</h2><p class="muted">120 个四级核心词组，10 个/天，共 12 天。默错进错词库，标注“来自词组与短语默写”。</p>';
-  html += '<label>选择天数</label><select id="phrase-day-sel" onchange="curPhraseDay=+this.value;phraseDictState={};renderWords()">';
+  html += '<label>选择天数</label><select id="phrase-day-sel" onchange="setPhraseDay(this.value)">';
   pdays.forEach(function (d) {
     html += '<option value="' + d.day + '"' + (d.day === curPhraseDay ? " selected" : "") + ">Day " + d.day + " · " + esc(d.title || "") + "</option>";
   });
@@ -2085,7 +2211,7 @@ function renderWords() {
     html += '<h3 style="margin-top:16px">词组默写（只给中文释义，写出英文词组）</h3>';
     (pd.phrases || []).forEach(function (ph, i) {
       var st = phraseDictState[pd.day + "-" + i];
-      html += '<div class="dict-row"><div class="q"><b>' + (i + 1) + ".</b> " + esc(ph.meaning || "") + '</div><input type="text" id="pdict-' + i + '" placeholder="写出英文词组" ' + (st ? 'value="' + esc(st.input || "") + '" disabled' : "") + '>';
+      html += '<div' + qAnchorAttrs("phrases", i, "dict-row") + '><div class="q"><b>' + (i + 1) + ".</b> " + esc(ph.meaning || "") + '</div><input type="text" id="pdict-' + i + '" placeholder="写出英文词组（不会先点下一题跳过）" oninput="phraseDraftInput(' + pd.day + ',' + i + ',this.value)" value="' + esc(st ? st.input || "" : phraseDrafts[pd.day + "-" + i] || "") + '"' + (st ? " disabled" : "") + '>';
       html += '<button class="btn small" onclick="checkPhraseDict(' + pd.day + "," + i + ",'" + esc(ph.p).replace(/'/g, "\\'") + "','" + esc(ph.meaning || "").replace(/'/g, "\\'") + '\')" ' + (st ? "disabled" : "") + '>检查</button> ';
       html += '<button class="btn ghost small" onclick="skipPhraseDict(' + pd.day + "," + i + ",'" + esc(ph.p).replace(/'/g, "\\'") + "','" + esc(ph.meaning || "").replace(/'/g, "\\'") + '\')" ' + (st ? "disabled" : "") + '>不会</button>';
       if (st) {
@@ -2093,6 +2219,7 @@ function renderWords() {
       }
       html += "</div>";
     });
+    html += qnavHTML("phrases", (pd.phrases || []).length, (pd.phrases || []).map(function (ph, i) { return !!phraseDictState[pd.day + "-" + i] || !!(phraseDrafts[pd.day + "-" + i] || "").trim(); }));
   }
   html += "</div>";
 
@@ -2157,11 +2284,13 @@ function checkDict(day, i, word, pos, meaning) {
   var v = inp ? inp.value.trim() : "";
   var ok = v.toLowerCase() === word.toLowerCase();
   dictState[day + "-" + i] = { status: ok ? "ok" : "wrong", input: v };
+  saveDictState();
   if (!ok) addWrongWord(word, pos, meaning, v, day, "");
   renderWords();
 }
 function skipDict(day, i, word, pos, meaning) {
   dictState[day + "-" + i] = { status: "wrong", input: "" };
+  saveDictState();
   addWrongWord(word, pos, meaning, "", day, "");
   renderWords();
 }
@@ -2170,11 +2299,13 @@ function checkPhraseDict(day, i, phrase, meaning) {
   var v = inp ? inp.value.trim() : "";
   var ok = v.toLowerCase().replace(/\s+/g, " ") === phrase.toLowerCase().replace(/\s+/g, " ");
   phraseDictState[day + "-" + i] = { status: ok ? "ok" : "wrong", input: v };
+  saveDictState();
   if (!ok) addWrongWord(phrase, "词组", meaning, v, null, "来自词组与短语默写");
   renderWords();
 }
 function skipPhraseDict(day, i, phrase, meaning) {
   phraseDictState[day + "-" + i] = { status: "wrong", input: "" };
+  saveDictState();
   addWrongWord(phrase, "词组", meaning, "", null, "来自词组与短语默写");
   renderWords();
 }
@@ -2213,6 +2344,20 @@ var curPVersion = "basic";
 var curLEpisode = null; /* episode no */
 var lAnswers = {}; /* itemIdx -> selected letter */
 var lChecked = false;
+var lLoadedKey = "";
+function lScope() { return "l-" + curLType + "-" + curLTypeVersion() + "-" + curLEpisode; }
+function loadListeningDraft() {
+  var k = lScope();
+  if (k === lLoadedKey) return;
+  lLoadedKey = k;
+  var d = qDraftGet(k, null);
+  lAnswers = d ? (d.answers || {}) : {};
+  lChecked = d ? !!d.checked : false;
+  qnavCur[k] = qDraftGet("pos:" + k, 0) || 0;
+}
+function saveListeningDraft() { qDraftSet(lScope(), { answers: lAnswers, checked: lChecked }); }
+function setLAnswer(qi, letter) { if (lChecked) return; lAnswers[qi] = letter; saveListeningDraft(); renderPractice(); }
+function checkListening() { lChecked = true; saveListeningDraft(); renderPractice(); }
 
 function listeningData(version) {
   if (version === "basic") return window.ENG_LISTENING_BASIC || [];
@@ -2345,13 +2490,13 @@ function lpSeek(frac) {
 function renderListeningHome() {
   var html = '<div class="chips">';
   L_TYPES.forEach(function (t) {
-    html += '<button class="' + (t.id === curLType ? "active" : "") + '" onclick="curLType=\'' + t.id + '\';curLEpisode=null;lChecked=false;lAnswers={};renderPractice()">' + esc(t.name) + "</button>";
+    html += '<button class="' + (t.id === curLType ? "active" : "") + '" onclick="curLType=\'' + t.id + '\';curLEpisode=null;renderPractice()">' + esc(t.name) + "</button>";
   });
   html += "</div>";
   html += '<div class="chips">';
   curLTypeVersions().forEach(function (v) {
     var setVer = curLType === "news" ? "curNVersion" : curLType === "passage" ? "curPVersion" : "curLVersion";
-    html += '<button class="' + (v.id === curLTypeVersion() ? "active" : "") + '" onclick="' + setVer + '=\'' + v.id + '\';curLEpisode=null;lChecked=false;lAnswers={};renderPractice()">' + esc(v.name) + "</button>";
+    html += '<button class="' + (v.id === curLTypeVersion() ? "active" : "") + '" onclick="' + setVer + '=\'' + v.id + '\';curLEpisode=null;renderPractice()">' + esc(v.name) + "</button>";
   });
   html += "</div>";
   var eps = curLTypeData();
@@ -2368,7 +2513,7 @@ function renderListeningHome() {
       : curLType === "news" ? "短篇新闻 第" + ep.no + "期 · " + esc(ep.title || "")
       : "听力篇章 第" + ep.no + "期 · " + esc(ep.title || "");
     var nq = curLType === "dialogue" ? (ep.items || []).length : (ep.questions || []).length;
-    html += '<div class="ep-item" onclick="curLEpisode=' + ep.no + ';lChecked=false;lAnswers={};renderPractice()"><span>' + label + '</span><span class="muted">' + nq + ' 题 ›</span></div>';
+    html += '<div class="ep-item" onclick="curLEpisode=' + ep.no + ';renderPractice()"><span>' + label + '</span><span class="muted">' + nq + ' 题 ›</span></div>';
   });
   html += "</div></div>";
   html += listeningWordsHomeHTML();
@@ -2376,6 +2521,7 @@ function renderListeningHome() {
 }
 function renderListeningEpisode() {
   if (curLType === "news" || curLType === "passage") return renderListeningTextEpisode();
+  loadListeningDraft();
   var ep = listeningEpisode(curLVersion, curLEpisode);
   if (!ep) return renderListeningHome();
   var vname = L_VERSIONS.filter(function (v) { return v.id === curLVersion; })[0].name;
@@ -2385,7 +2531,7 @@ function renderListeningEpisode() {
   html += '<div class="pbar" onclick="var r=this.getBoundingClientRect();lpSeek((event.clientX-r.left)/r.width)"><i id="lp-fill"></i></div><div class="muted" id="lp-label"></div>';
   html += '<p class="muted" style="margin-top:6px">浏览器朗读版：按句播放，进度条点到哪句就从哪句开始，±5 秒按句跳转。</p></div>';
   ep.items.forEach(function (it, qi) {
-    html += '<h3>第 ' + (qi + 1) + " 题</h3><p><b>Q: </b>" + esc(it.prompt) + "</p>";
+    html += '<div' + qAnchorAttrs(lScope(), qi) + '><h3>第 ' + (qi + 1) + " 题</h3><p><b>Q: </b>" + esc(it.prompt) + "</p>";
     it.options.forEach(function (op, oi) {
       var letter = "ABCD"[oi];
       var cls = "opt";
@@ -2394,7 +2540,7 @@ function renderListeningEpisode() {
         if (letter === it.answer) cls += " right";
         else if (lAnswers[qi] === letter) cls += " wrong";
       }
-      html += '<button class="' + cls + '" onclick="if(!lChecked){lAnswers[' + qi + ']=\'' + letter + '\';renderPractice()}">' + letter + ". " + esc(op) + "</button>";
+      html += '<button class="' + cls + '" onclick="setLAnswer(' + qi + ',\'' + letter + '\')">' + letter + ". " + esc(op) + "</button>";
     });
     if (lChecked) {
       var mine = lAnswers[qi] || "未作答";
@@ -2408,8 +2554,10 @@ function renderListeningEpisode() {
       }
       html += "</div>";
     }
+    html += "</div>";
   });
-  html += '<div style="margin-top:12px"><button class="btn" onclick="lChecked=true;renderPractice()" ' + (lChecked ? "disabled" : "") + '>自查</button></div>';
+  html += qnavHTML(lScope(), ep.items.length, ep.items.map(function (it, qi) { return !!lAnswers[qi]; }));
+  html += '<div style="margin-top:12px"><button class="btn" onclick="checkListening()" ' + (lChecked ? "disabled" : "") + '>自查</button></div>';
   html += "</div>";
   html += listeningWordsEpisodeHTML(curLVersion, ep.no);
   /* 初始化播放器句段 */
@@ -2422,6 +2570,7 @@ function renderListeningEpisode() {
   return html;
 }
 function renderListeningTextEpisode() {
+  loadListeningDraft();
   var ep = curLTypeEpisode();
   if (!ep) return renderListeningHome();
   var vname = curLTypeVersionName();
@@ -2433,7 +2582,7 @@ function renderListeningTextEpisode() {
   html += '<div class="pbar" onclick="var r=this.getBoundingClientRect();lpSeek((event.clientX-r.left)/r.width)"><i id="lp-fill"></i></div><div class="muted" id="lp-label"></div>';
   html += '<p class="muted" style="margin-top:6px">浏览器朗读版：按句播放，进度条点到哪句就从哪句开始，±5 秒按句跳转。</p></div>';
   (ep.questions || []).forEach(function (q, qi) {
-    html += '<h3>第 ' + (qi + 1) + " 题</h3><p><b>Q: </b>" + esc(q.prompt) + "</p>";
+    html += '<div' + qAnchorAttrs(lScope(), qi) + '><h3>第 ' + (qi + 1) + " 题</h3><p><b>Q: </b>" + esc(q.prompt) + "</p>";
     q.options.forEach(function (op, oi) {
       var letter = "ABCD"[oi];
       var cls = "opt";
@@ -2442,7 +2591,7 @@ function renderListeningTextEpisode() {
         if (letter === q.answer) cls += " right";
         else if (lAnswers[qi] === letter) cls += " wrong";
       }
-      html += '<button class="' + cls + '" onclick="if(!lChecked){lAnswers[' + qi + ']=\'' + letter + '\';renderPractice()}">' + letter + ". " + esc(op) + "</button>";
+      html += '<button class="' + cls + '" onclick="setLAnswer(' + qi + ',\'' + letter + '\')">' + letter + ". " + esc(op) + "</button>";
     });
     if (lChecked) {
       var mine = lAnswers[qi] || "未作答";
@@ -2456,8 +2605,10 @@ function renderListeningTextEpisode() {
       }
       html += "</div>";
     }
+    html += "</div>";
   });
-  html += '<div style="margin-top:12px"><button class="btn" onclick="lChecked=true;renderPractice()" ' + (lChecked ? "disabled" : "") + '>自查</button></div>';
+  html += qnavHTML(lScope(), (ep.questions || []).length, (ep.questions || []).map(function (q, qi) { return !!lAnswers[qi]; }));
+  html += '<div style="margin-top:12px"><button class="btn" onclick="checkListening()" ' + (lChecked ? "disabled" : "") + '>自查</button></div>';
   html += "</div>";
   html += listeningWordsEpisodeHTML(edition, ep.no);
   setTimeout(function () {
@@ -2583,6 +2734,20 @@ var curRVersion = "basic";
 var curREpisode = null;
 var rAnswers = {}; /* "p0-2" -> letter */
 var rShowAnswers = false;
+var rLoadedKey = "";
+function rScope() { return "r-" + curRVersion + "-" + curREpisode; }
+function loadReadingDraft() {
+  var k = rScope();
+  if (k === rLoadedKey) return;
+  rLoadedKey = k;
+  var d = qDraftGet(k, null);
+  rAnswers = d ? (d.answers || {}) : {};
+  rShowAnswers = d ? !!d.checked : false;
+  qnavCur[k] = qDraftGet("pos:" + k, 0) || 0;
+}
+function saveReadingDraft() { qDraftSet(rScope(), { answers: rAnswers, checked: rShowAnswers }); }
+function setRAnswer(key, letter) { if (rShowAnswers) return; rAnswers[key] = letter; saveReadingDraft(); renderPractice(); }
+function checkReading() { rShowAnswers = true; saveReadingDraft(); renderPractice(); }
 
 function readingData(version) {
   if (version === "basic") return window.ENG_READING_BASIC || [];
@@ -2598,14 +2763,14 @@ function readingEpisode(version, no) {
 function renderReadingHome() {
   var html = '<div class="chips">';
   R_VERSIONS.forEach(function (v) {
-    html += '<button class="' + (v.id === curRVersion ? "active" : "") + '" onclick="curRVersion=\'' + v.id + '\';curREpisode=null;rShowAnswers=false;rAnswers={};renderPractice()">' + esc(v.name) + "</button>";
+    html += '<button class="' + (v.id === curRVersion ? "active" : "") + '" onclick="curRVersion=\'' + v.id + '\';curREpisode=null;renderPractice()">' + esc(v.name) + "</button>";
   });
   html += "</div>";
   var eps = readingData(curRVersion);
   html += '<div class="card"><h2>' + esc(R_VERSIONS.filter(function (v) { return v.id === curRVersion; })[0].name) + " · 共 " + eps.length + " 期（" + eps.length * 2 + ' 篇）</h2><p class="muted">每期 2 篇文章，每篇 5 道题。文章里的单词点一下就能查读音、词性和中文意思。</p></div>';
   html += '<div class="card"><div class="ep-list">';
   eps.forEach(function (ep) {
-    html += '<div class="ep-item" onclick="curREpisode=' + ep.no + ';rShowAnswers=false;rAnswers={};renderPractice()"><span>第' + ep.no + "期</span><span class=\"muted\">2 篇 · 10 题 ›</span></div>";
+    html += '<div class="ep-item" onclick="curREpisode=' + ep.no + ';renderPractice()"><span>第' + ep.no + "期</span><span class=\"muted\">2 篇 · 10 题 ›</span></div>";
   });
   html += "</div></div>";
   html += readingWordsHomeHTML();
@@ -3074,21 +3239,23 @@ function addReadingWordFromTap(edition, episode, word) {
 }
 
 function renderReadingEpisode() {
+  loadReadingDraft();
   var ep = readingEpisode(curRVersion, curREpisode);
   if (!ep) return renderReadingHome();
   markWordList = [];
   var vname = R_VERSIONS.filter(function (v) { return v.id === curRVersion; })[0].name;
-  var html = '<button class="btn ghost" onclick="curREpisode=null;rShowAnswers=false;renderPractice()">‹ 返回' + esc(vname) + '列表</button>';
+  var html = '<button class="btn ghost" onclick="curREpisode=null;renderPractice()">‹ 返回' + esc(vname) + '列表</button>';
   var markCount = countEpisodeMarks(curRVersion, ep.no);
   html += penToolbarHTML(markCount, "clearAllMarks", curRVersion, ep.no, "r-" + curRVersion + "-" + ep.no);
   html += '<div class="card"><h2>' + esc(vname) + " 第" + ep.no + "期</h2>";
+  var rQIdx = 0;
   ep.passages.forEach(function (ps, pi) {
     html += '<h3>第' + (pi + 1) + "篇 · " + esc(ps.title) + "</h3>";
     html += inkWrapOpen("r-" + curRVersion + "-" + ep.no + "-" + pi) + tappableHTML(ps.text, curRVersion, ep.no, pi) + "</div>";
     html += "<h3>题目</h3>";
     ps.questions.forEach(function (q, qi) {
       var key = pi + "-" + qi;
-      html += "<p><b>" + (qi + 1) + ". </b>" + esc(q.prompt) + "</p>";
+      html += '<div' + qAnchorAttrs(rScope(), rQIdx++) + "><p><b>" + (qi + 1) + ". </b>" + esc(q.prompt) + "</p>";
       q.options.forEach(function (op, oi) {
         var letter = "ABCD"[oi];
         var cls = "opt";
@@ -3097,11 +3264,15 @@ function renderReadingEpisode() {
           if (letter === q.answer) cls += " right";
           else if (rAnswers[key] === letter) cls += " wrong";
         }
-        html += '<button class="' + cls + '" onclick="if(!rShowAnswers){rAnswers[\'' + key + "']='" + letter + '\';renderPractice()}">' + letter + ". " + esc(op) + "</button>";
+        html += '<button class="' + cls + '" onclick="setRAnswer(\'' + key + '\',\'' + letter + '\')">' + letter + ". " + esc(op) + "</button>";
       });
+      html += "</div>";
     });
   });
-  html += '<div style="margin-top:14px"><button class="btn" onclick="rShowAnswers=true;renderPractice()" ' + (rShowAnswers ? "disabled" : "") + '>点开查看本期答案与解析</button></div>';
+  var rFlat = [];
+  ep.passages.forEach(function (ps, pi) { ps.questions.forEach(function (q, qi) { rFlat.push(!!rAnswers[pi + "-" + qi]); }); });
+  html += qnavHTML(rScope(), rFlat.length, rFlat);
+  html += '<div style="margin-top:14px"><button class="btn" onclick="checkReading()" ' + (rShowAnswers ? "disabled" : "") + '>点开查看本期答案与解析</button></div>';
   if (rShowAnswers) {
     var total = 0, right = 0;
     html += '<div class="answer-box open"><h3>本期答案与解析</h3>';
@@ -3212,6 +3383,21 @@ var curClozeEpisode = null; /* episode no */
 var cFills = {}; /* blankIdx 0-9 -> bank letter A-O */
 var cShowAnswers = false;
 var curClozeBlank = 0; /* 当前选中的空 0-9 */
+var cLoadedKey = "";
+function cScope() { return "c-" + curCVersion + "-" + curClozeEpisode; }
+function loadClozeDraft() {
+  var k = cScope();
+  if (k === cLoadedKey) return;
+  cLoadedKey = k;
+  var d = qDraftGet(k, null);
+  cFills = d ? (d.fills || {}) : {};
+  cShowAnswers = d ? !!d.checked : false;
+  curClozeBlank = d && d.cur != null ? d.cur : 0;
+  qnavCur[k] = curClozeBlank;
+}
+function saveClozeDraft() { qDraftSet(cScope(), { fills: cFills, checked: cShowAnswers, cur: curClozeBlank }); qnavCur[cScope()] = curClozeBlank; }
+function checkCloze() { cShowAnswers = true; saveClozeDraft(); renderPractice(); }
+function selectClozeBlank(bi) { curClozeBlank = bi; saveClozeDraft(); renderPractice(); }
 var cPage = 1;
 var C_PAGE_SIZE = 10;
 
@@ -3234,7 +3420,7 @@ function clozeBankLetter(i) { return "ABCDEFGHIJKLMNO"[i]; }
 function renderClozeHome() {
   var html = '<div class="chips">';
   C_VERSIONS.forEach(function (v) {
-    html += '<button class="' + (v.id === curCVersion ? "active" : "") + '" onclick="curCVersion=\'' + v.id + '\';curClozeEpisode=null;cShowAnswers=false;cFills={};curClozeBlank=0;cPage=1;renderPractice()">' + esc(v.name) + "</button>";
+    html += '<button class="' + (v.id === curCVersion ? "active" : "") + '" onclick="curCVersion=\'' + v.id + '\';curClozeEpisode=null;cPage=1;renderPractice()">' + esc(v.name) + "</button>";
   });
   html += "</div>";
   var eps = clozeData(curCVersion);
@@ -3250,7 +3436,7 @@ function renderClozeHome() {
   html += '<div class="card"><div class="ep-list">';
   pageItems.forEach(function (ep) {
     var label = "第" + ep.no + "篇 · " + ep.title + (ep.source ? "（" + ep.source + "）" : "");
-    html += '<div class="ep-item" onclick="curClozeEpisode=' + ep.no + ';cShowAnswers=false;cFills={};curClozeBlank=0;renderPractice()"><span>' + esc(label) + '</span><span class="muted">10 空 ›</span></div>';
+    html += '<div class="ep-item" onclick="curClozeEpisode=' + ep.no + ';renderPractice()"><span>' + esc(label) + '</span><span class="muted">10 空 ›</span></div>';
   });
   html += "</div>";
   if (pages > 1) {
@@ -3303,7 +3489,7 @@ function clozePassageHTML(text, edition, episode) {
           cls += (letter === rightLetter) ? " right" : " wrong";
         }
         var label = letter ? esc(letter) : String(num);
-        out += '<button class="' + cls + '" onclick="curClozeBlank=' + bi + ';renderPractice()">' + label + "</button>";
+        out += '<button id="q-c-' + edition + '-' + episode + '-' + bi + '" class="' + cls + ' q-anchor' + (qnavCur["c-" + edition + "-" + episode] === bi ? " qnav-cur" : "") + '" onclick="selectClozeBlank(' + bi + ')">' + label + "</button>";
       } else if (tk.word) {
         var wcs = markClsStyle(tk.mk);
         var midx = markWordList.length;
@@ -3361,17 +3547,19 @@ function addClozeWordFromTap(edition, episode, word) {
 }
 
 function renderClozeEpisode() {
+  loadClozeDraft();
   var ep = clozeEpisode(curCVersion, curClozeEpisode);
   if (!ep) return renderClozeHome();
   markWordList = [];
   var vname = clozeVersionName(curCVersion);
-  var html = '<button class="btn ghost" onclick="curClozeEpisode=null;cShowAnswers=false;renderPractice()">‹ 返回' + esc(vname) + '列表</button>';
+  var html = '<button class="btn ghost" onclick="curClozeEpisode=null;renderPractice()">‹ 返回' + esc(vname) + '列表</button>';
   var markCount = countClozeMarks(curCVersion, ep.no);
   html += penToolbarHTML(markCount, "clearAllClozeMarks", curCVersion, ep.no, "c-" + curCVersion + "-" + ep.no);
   html += '<div class="card"><h2>' + esc(vname) + " 第" + ep.no + "篇" + (ep.source ? " · " + esc(ep.source) : "") + "</h2>";
   html += "<h3>" + esc(ep.title) + "</h3>";
   html += '<p class="muted">点一个空（26–35），再点下方词库里的词填进去；每个词只能用一次，已用的词点一下可以移到当前选中的空。</p>';
   html += inkWrapOpen("c-" + curCVersion + "-" + ep.no + "-0") + clozePassageHTML(ep.text, curCVersion, ep.no) + "</div>";
+  html += qnavHTML(cScope(), (ep.blanks || []).length, (ep.blanks || []).map(function (b, i) { return !!cFills[String(i)]; }), (ep.blanks || []).map(function (b, i) { return 26 + i; }));
   html += "<h3>词库（A–O）</h3>";
   html += '<div class="bank-grid">';
   (ep.bank || []).forEach(function (w, i) {
@@ -3382,7 +3570,7 @@ function renderClozeEpisode() {
   });
   html += "</div>";
   html += '<div><button class="btn ghost small" onclick="clearClozeBlank();renderPractice()" ' + (cShowAnswers || !cFills[String(curClozeBlank)] ? "disabled" : "") + ">清除当前空（第 " + (curClozeBlank + 26) + " 空）</button></div>";
-  html += '<div style="margin-top:12px"><button class="btn" onclick="cShowAnswers=true;renderPractice()" ' + (cShowAnswers ? "disabled" : "") + '>自查</button></div>';
+  html += '<div style="margin-top:12px"><button class="btn" onclick="checkCloze()" ' + (cShowAnswers ? "disabled" : "") + '>自查</button></div>';
   if (cShowAnswers) {
     var right = 0, total = 0;
     html += '<div class="answer-box open"><h3>本篇答案与解析</h3>';
@@ -3417,10 +3605,12 @@ function fillClozeBlank(letter) {
     if (!cFills[String(idx)]) { next = idx; break; }
   }
   if (next >= 0) curClozeBlank = next;
+  saveClozeDraft();
   renderPractice();
 }
 function clearClozeBlank() {
   delete cFills[String(curClozeBlank)];
+  saveClozeDraft();
 }
 function addMistakeFromCloze(version, epNo, bi) {
   var ep = clozeEpisode(version, epNo);
@@ -3507,6 +3697,20 @@ var curMVersion = "basic";
 var curMatchingEpisode = null; /* episode no */
 var mAnswers = {}; /* qIndex 0-9 -> 段落字母 */
 var mShowAnswers = false;
+var mLoadedKey = "";
+function mScope() { return "m-" + curMVersion + "-" + curMatchingEpisode; }
+function loadMatchingDraft() {
+  var k = mScope();
+  if (k === mLoadedKey) return;
+  mLoadedKey = k;
+  var d = qDraftGet(k, null);
+  mAnswers = d ? (d.answers || {}) : {};
+  mShowAnswers = d ? !!d.checked : false;
+  qnavCur[k] = qDraftGet("pos:" + k, 0) || 0;
+}
+function saveMatchingDraft() { qDraftSet(mScope(), { answers: mAnswers, checked: mShowAnswers }); }
+function setMAnswer(qi, val) { mAnswers[qi] = val; saveMatchingDraft(); rerenderKeepScroll(); }
+function checkMatching() { mShowAnswers = true; saveMatchingDraft(); renderPractice(); }
 var mPage = 1;
 var M_PAGE_SIZE = 10;
 
@@ -3528,7 +3732,7 @@ function matchingVersionName(id) {
 function renderMatchingHome() {
   var html = '<div class="chips">';
   M_VERSIONS.forEach(function (v) {
-    html += '<button class="' + (v.id === curMVersion ? "active" : "") + '" onclick="curMVersion=\'' + v.id + '\';curMatchingEpisode=null;mShowAnswers=false;mAnswers={};mPage=1;renderPractice()">' + esc(v.name) + "</button>";
+    html += '<button class="' + (v.id === curMVersion ? "active" : "") + '" onclick="curMVersion=\'' + v.id + '\';curMatchingEpisode=null;mPage=1;renderPractice()">' + esc(v.name) + "</button>";
   });
   html += "</div>";
   var eps = matchingData(curMVersion);
@@ -3544,7 +3748,7 @@ function renderMatchingHome() {
   html += '<div class="card"><div class="ep-list">';
   pageItems.forEach(function (ep) {
     var label = "第" + ep.no + "篇 · " + ep.title + (ep.source ? "（" + ep.source + "）" : "");
-    html += '<div class="ep-item" onclick="curMatchingEpisode=' + ep.no + ';mShowAnswers=false;mAnswers={};renderPractice()"><span>' + esc(label) + '</span><span class="muted">10 题 ›</span></div>';
+    html += '<div class="ep-item" onclick="curMatchingEpisode=' + ep.no + ';renderPractice()"><span>' + esc(label) + '</span><span class="muted">10 题 ›</span></div>';
   });
   html += "</div>";
   if (pages > 1) {
@@ -3643,11 +3847,12 @@ function addMatchingWordFromTap(edition, episode, word) {
 }
 
 function renderMatchingEpisode() {
+  loadMatchingDraft();
   var ep = matchingEpisode(curMVersion, curMatchingEpisode);
   if (!ep) return renderMatchingHome();
   markWordList = [];
   var vname = matchingVersionName(curMVersion);
-  var html = '<button class="btn ghost" onclick="curMatchingEpisode=null;mShowAnswers=false;renderPractice()">‹ 返回' + esc(vname) + '列表</button>';
+  var html = '<button class="btn ghost" onclick="curMatchingEpisode=null;renderPractice()">‹ 返回' + esc(vname) + '列表</button>';
   var markCount = countMatchingMarks(curMVersion, ep.no);
   html += penToolbarHTML(markCount, "clearAllMatchingMarks", curMVersion, ep.no, "m-" + curMVersion + "-" + ep.no);
   html += '<div class="card"><h2>' + esc(vname) + " 第" + ep.no + "篇" + (ep.source ? " · " + esc(ep.source) : "") + "</h2>";
@@ -3658,8 +3863,8 @@ function renderMatchingEpisode() {
   html += "<h3>匹配题（第 36–45 句）</h3>";
   var labels = (ep.paragraphs || []).map(function (p) { return p.label; });
   (ep.questions || []).forEach(function (q, qi) {
-    html += '<div class="dict-row"><div class="q"><b>' + (q.no || (36 + qi)) + ". </b>" + esc(q.statement) + "</div>";
-    html += '<select onchange="mAnswers[' + qi + ']=this.value;rerenderKeepScroll()" ' + (mShowAnswers ? "disabled" : "") + ">";
+    html += '<div' + qAnchorAttrs(mScope(), qi, "dict-row") + '><div class="q"><b>' + (q.no || (36 + qi)) + ". </b>" + esc(q.statement) + "</div>";
+    html += '<select onchange="setMAnswer(' + qi + ',this.value)" ' + (mShowAnswers ? "disabled" : "") + ">";
     html += '<option value=""' + (!mAnswers[String(qi)] ? " selected" : "") + ">请选择段号</option>";
     labels.forEach(function (lb) {
       html += '<option value="' + esc(lb) + '"' + (mAnswers[String(qi)] === lb ? " selected" : "") + ">" + esc(lb) + " 段</option>";
@@ -3671,7 +3876,8 @@ function renderMatchingEpisode() {
     }
     html += "</div>";
   });
-  html += '<div style="margin-top:12px"><button class="btn" onclick="mShowAnswers=true;renderPractice()" ' + (mShowAnswers ? "disabled" : "") + '>自查</button></div>';
+  html += qnavHTML(mScope(), (ep.questions || []).length, (ep.questions || []).map(function (q, qi) { return !!mAnswers[String(qi)]; }), (ep.questions || []).map(function (q, qi) { return q.no || (36 + qi); }));
+  html += '<div style="margin-top:12px"><button class="btn" onclick="checkMatching()" ' + (mShowAnswers ? "disabled" : "") + '>自查</button></div>';
   if (mShowAnswers) {
     var right = 0, total = 0;
     html += '<div class="answer-box open"><h3>本篇答案与解析</h3>';
@@ -3771,6 +3977,54 @@ var trChecked = false;
 var trTopic = "all";
 var trPage = 1;
 var trMyDraft = "";
+var trLoadedKey = "";
+function trList() {
+  var arr = curTrTab === "real" ? trReal() : trMock();
+  if (curTrTab === "mock" && trTopic !== "all") arr = arr.filter(function (it) { return it.topic === trTopic; });
+  return arr;
+}
+function trKey() { return "tr-" + curTrTab + "-" + curTrItem; }
+function loadTrDraft() {
+  var k = trKey();
+  if (k === trLoadedKey) return;
+  trLoadedKey = k;
+  var d = qDraftGet(k, null);
+  trMyDraft = d ? (d.draft || "") : "";
+  trChecked = d ? !!d.checked : false;
+}
+function saveTrDraft() { qDraftSet(trKey(), { draft: trMyDraft, checked: trChecked }); }
+function trDraftInput(v) { trMyDraft = v; saveTrDraft(); }
+function checkTranslation() { trChecked = true; saveTrDraft(); renderPractice(); }
+/* 上一题/下一题：没写也能先跳过去，草稿已落盘，回来接着写；不判分 */
+function goTrItem(delta) {
+  var arr = trList();
+  var idx = -1;
+  arr.forEach(function (it, i) { if (it.id === curTrItem) idx = i; });
+  var n = idx + delta;
+  if (idx < 0 || n < 0 || n >= arr.length) return;
+  saveTrDraft();
+  curTrItem = arr[n].id;
+  trLoadedKey = "";
+  renderPractice();
+  if (typeof window !== "undefined") window.__qnavLast = { scope: "translation", idx: n };
+}
+function trNavHTML() {
+  var arr = trList();
+  var idx = -1;
+  arr.forEach(function (it, i) { if (it.id === curTrItem) idx = i; });
+  if (idx < 0) return "";
+  var answered = arr.map(function (it) { var d = qDraftGet("tr-" + curTrTab + "-" + it.id, null); return !!(d && ((d.draft || "").trim() || d.checked)); });
+  var done = answered.filter(Boolean).length;
+  var html = '<div class="qnav" id="qnav-translation">';
+  html += '<button class="btn ghost" onclick="goTrItem(-1)"' + (idx <= 0 ? " disabled" : "") + '>上一题</button>';
+  html += '<div class="qnav-nums">';
+  arr.forEach(function (it, i) {
+    html += '<button class="qnav-num' + (answered[i] ? " done" : "") + (i === idx ? " cur" : "") + '" onclick="goTrItem(' + (i - idx) + ')">' + (i + 1) + '</button>';
+  });
+  html += '</div><span class="qnav-status">第 ' + (idx + 1) + ' / ' + arr.length + ' 题 · 已答 ' + done + '</span>';
+  html += '<button class="btn" onclick="goTrItem(1)"' + (idx >= arr.length - 1 ? " disabled" : "") + '>下一题</button></div>';
+  return html;
+}
 var TR_PAGE_SIZE = 10;
 
 function trReal() { return window.ENG_TRANSLATION_REAL || []; }
@@ -3833,16 +4087,18 @@ function renderTranslationHome() {
   return html;
 }
 function renderTranslationDetail() {
+  loadTrDraft();
   var it = trFind(curTrTab, curTrItem);
   if (!it) return renderTranslationHome();
   var tabName = curTrTab === "real" ? "真题" : "模拟题";
-  var html = '<button class="btn ghost" onclick="curTrItem=null;trChecked=false;trMyDraft=\'\';renderPractice()">‹ 返回' + tabName + '列表</button>';
+  var html = '<button class="btn ghost" onclick="saveTrDraft();curTrItem=null;trLoadedKey=\'\';renderPractice()">‹ 返回' + tabName + '列表</button>';
   html += '<div class="card"><h2>' + esc(it.source || "") + (it.topic ? " · " + esc(it.topic) : "") + "</h2>";
   html += '<p class="muted">' + tabName + "</p>";
   html += "<h3>中文原文</h3><pre class=\"light\">" + esc(it.chinese || "") + "</pre>";
   html += '<h3>你的译文</h3><p class="muted">先自己翻译，写完再点自查。</p>';
-  html += '<textarea id="tr-my" oninput="trMyDraft=this.value" placeholder="在这里写你的英文译文……">' + esc(trMyDraft) + "</textarea>";
-  html += '<div style="margin-top:8px"><button class="btn" onclick="trChecked=true;renderPractice()" ' + (trChecked ? "disabled" : "") + '>自查</button></div>';
+  html += '<textarea id="tr-my" oninput="trDraftInput(this.value)" placeholder="在这里写你的英文译文……（不会先点下一题跳过，草稿会自动保存）">' + esc(trMyDraft) + "</textarea>";
+  html += '<div style="margin-top:8px"><button class="btn" onclick="checkTranslation()" ' + (trChecked ? "disabled" : "") + '>自查</button></div>';
+  html += trNavHTML();
   if (trChecked) {
     recordAttempt("translation", curTrTab + "-" + it.id, null);
     html += '<div class="answer-box open"><h3>参考译文</h3>' + tappableText(it.reference, "translation", 0, "none");
@@ -3883,6 +4139,52 @@ var curWFilter = "all"; /* "all" 全部 | "mock" 模拟题 | "real" 真题 */
 var curWItem = null; /* 题目 id */
 var wChecked = false;
 var wDraft = "";
+var wLoadedKey = "";
+function wList() {
+  var list = wMock().concat(wReal()).filter(function (q) { return q.themeId === curWTopic; });
+  return list.filter(function (q) { return curWFilter === "all" || (curWFilter === "mock" ? q.kind !== "real" : q.kind === "real"); });
+}
+function wKey() { return "w-" + curWItem; }
+function loadWDraft() {
+  var k = wKey();
+  if (k === wLoadedKey) return;
+  wLoadedKey = k;
+  var d = qDraftGet(k, null);
+  wDraft = d ? (d.draft || "") : "";
+  wChecked = d ? !!d.checked : false;
+}
+function saveWDraft() { qDraftSet(wKey(), { draft: wDraft, checked: wChecked }); }
+function wDraftInput(v) { wDraft = v; saveWDraft(); var c = document.getElementById("w-count"); if (c) c.textContent = wCountWords(v) + " 词"; }
+function checkWriting() { wChecked = true; saveWDraft(); renderPractice(); }
+function goWItem(delta) {
+  var arr = wList();
+  var idx = -1;
+  arr.forEach(function (q, i) { if (q.id === curWItem) idx = i; });
+  var n = idx + delta;
+  if (idx < 0 || n < 0 || n >= arr.length) return;
+  saveWDraft();
+  curWItem = arr[n].id;
+  wLoadedKey = "";
+  renderPractice();
+  if (typeof window !== "undefined") window.__qnavLast = { scope: "writing", idx: n };
+}
+function wNavHTML() {
+  var arr = wList();
+  var idx = -1;
+  arr.forEach(function (q, i) { if (q.id === curWItem) idx = i; });
+  if (idx < 0) return "";
+  var answered = arr.map(function (q) { var d = qDraftGet("w-" + q.id, null); return !!(d && ((d.draft || "").trim() || d.checked)); });
+  var done = answered.filter(Boolean).length;
+  var html = '<div class="qnav" id="qnav-writing">';
+  html += '<button class="btn ghost" onclick="goWItem(-1)"' + (idx <= 0 ? " disabled" : "") + '>上一题</button>';
+  html += '<div class="qnav-nums">';
+  arr.forEach(function (q, i) {
+    html += '<button class="qnav-num' + (answered[i] ? " done" : "") + (i === idx ? " cur" : "") + '" onclick="goWItem(' + (i - idx) + ')">' + (i + 1) + '</button>';
+  });
+  html += '</div><span class="qnav-status">第 ' + (idx + 1) + ' / ' + arr.length + ' 题 · 已答 ' + done + '</span>';
+  html += '<button class="btn" onclick="goWItem(1)"' + (idx >= arr.length - 1 ? " disabled" : "") + '>下一题</button></div>';
+  return html;
+}
 
 function wMock() { return window.ENG_WRITING_MOCK || []; }
 function wReal() { return window.ENG_WRITING_REAL || []; }
@@ -3950,18 +4252,20 @@ function renderWritingHome() {
   return html;
 }
 function renderWritingDetail() {
+  loadWDraft();
   var it = wFind(curWItem);
   if (!it) return renderWritingHome();
   var isReal = it.kind === "real";
   var topicName = (wTopicById(it.themeId) || {}).name || "写作";
-  var html = '<button class="btn ghost" onclick="curWItem=null;wChecked=false;wDraft=\'\';renderPractice()">‹ 返回' + esc(topicName) + '列表</button>';
+  var html = '<button class="btn ghost" onclick="saveWDraft();curWItem=null;wLoadedKey=\'\';renderPractice()">‹ 返回' + esc(topicName) + '列表</button>';
   html += '<div class="card"><h2>' + esc(it.title || "") + '</h2>';
   html += '<p class="muted">' + (isReal ? "真题 · " + esc(it.source || "") : "模拟题") + (it.type ? " · " + esc(it.type) : "") + ' · 120–180 词 · 30 分钟</p>';
   html += "<h3>题目要求</h3><pre class=\"light\">" + esc(it.prompt || "") + "</pre>";
   html += '<h3>你的作文</h3><p class="muted">先自己写满 120–180 词，写完再点自查。</p>';
-  html += '<textarea id="w-my" oninput="wDraft=this.value;var c=document.getElementById(\'w-count\');if(c)c.textContent=wCountWords(this.value)+\' 词\'" placeholder="在这里写你的作文……">' + esc(wDraft) + "</textarea>";
+  html += '<textarea id="w-my" oninput="wDraftInput(this.value)" placeholder="在这里写你的作文……（不会先点下一题跳过，草稿会自动保存）">' + esc(wDraft) + "</textarea>";
   html += '<p class="muted">已写 <b id="w-count">' + wCountWords(wDraft) + ' 词</b>（要求 120–180 词）</p>';
-  html += '<div style="margin-top:8px"><button class="btn" onclick="wChecked=true;renderPractice()" ' + (wChecked ? "disabled" : "") + '>自查</button></div>';
+  html += '<div style="margin-top:8px"><button class="btn" onclick="checkWriting()" ' + (wChecked ? "disabled" : "") + '>自查</button></div>';
+  html += wNavHTML();
   if (wChecked) {
     recordAttempt("writing", it.id, null);
     html += '<div class="answer-box open"><h3>参考范文' + (isReal ? '（非官方范文）' : '') + '</h3>' + tappableText((it.essay || []).join("\n\n"), "writing", 0, "none");
@@ -3994,6 +4298,21 @@ function addMistakeFromWriting(id) {
 var curPracticeModule = "listening";
 var practiceAnswers = {}; /* qid -> letter */
 var practiceChecked = {}; /* qid -> true */
+var practiceEssays = {}; /* qid -> 作文草稿 */
+var practiceLoadedModule = "";
+function loadPracticeDraft(mid) {
+  if (mid === practiceLoadedModule) return;
+  practiceLoadedModule = mid;
+  var d = qDraftGet("practice-" + mid, null);
+  practiceAnswers = d ? (d.answers || {}) : {};
+  practiceChecked = d ? (d.checked || {}) : {};
+  practiceEssays = d ? (d.essays || {}) : {};
+  qnavCur["practice-" + mid] = qDraftGet("pos:practice-" + mid, 0) || 0;
+}
+function savePracticeDraft() { qDraftSet("practice-" + practiceLoadedModule, { answers: practiceAnswers, checked: practiceChecked, essays: practiceEssays }); }
+function setPracticeAnswer(mid, qid, letter) { if (practiceChecked[qid]) return; practiceAnswers[qid] = letter; savePracticeDraft(); renderPractice(); }
+function checkPractice(mid, qid) { practiceChecked[qid] = true; savePracticeDraft(); renderPractice(); }
+function practiceEssayInput(qid, v) { practiceEssays[qid] = v; savePracticeDraft(); }
 
 function renderPracticeInner() {
   var ms = window.ENG_MODULES || [];
@@ -4034,9 +4353,10 @@ function renderPracticeInner() {
   }
   var m = moduleById(curPracticeModule) || ms[0];
   if (!m) { $("view-practice").innerHTML = html + '<div class="card">练习题数据尚未加载。</div>'; return; }
+  loadPracticeDraft(m.id);
   html += '<div class="card"><h2>' + esc(m.name) + ' · 自测题</h2><p class="muted">选出答案后点“自查”看解析，错题可以加入错题库。</p></div>';
   (m.questions || []).forEach(function (q, qi) {
-    html += '<div class="card"><h3>' + (qi + 1) + ". " + esc(q.title || "") + "</h3>";
+    html += '<div' + qAnchorAttrs("practice-" + m.id, qi, "card") + '><h3>' + (qi + 1) + ". " + esc(q.title || "") + "</h3>";
     if (q.passage) html += '<pre class="light">' + esc(q.passage) + "</pre>";
     html += "<p>" + esc(q.prompt || "") + "</p>";
     if (q.options && q.options.length) {
@@ -4048,9 +4368,9 @@ function renderPracticeInner() {
           if (letter === q.answer) cls += " right";
           else if (practiceAnswers[q.id] === letter) cls += " wrong";
         }
-        html += '<button class="' + cls + '" onclick="if(!practiceChecked[\'' + q.id + "']){practiceAnswers['" + q.id + "']='" + letter + '\';renderPractice()}">' + letter + ". " + esc(op) + "</button>";
+        html += '<button class="' + cls + '" onclick="setPracticeAnswer(\'' + m.id + '\',\'' + q.id + '\',\'' + letter + '\')">' + letter + ". " + esc(op) + "</button>";
       });
-      html += '<div style="margin-top:8px"><button class="btn small" onclick="practiceChecked[\'' + q.id + "']=true;renderPractice()\" " + (practiceChecked[q.id] ? "disabled" : "") + ">自查</button></div>";
+      html += '<div style="margin-top:8px"><button class="btn small" onclick="checkPractice(\'' + m.id + '\',\'' + q.id + '\')" ' + (practiceChecked[q.id] ? "disabled" : "") + '>自查</button></div>';
       if (practiceChecked[q.id]) {
         var mine = practiceAnswers[q.id] || "未作答";
         html += '<div class="answer-box open"><div class="' + (mine === q.answer ? "right-ans" : "my-ans") + '"><b>正确答案：</b>' + esc(q.answer) + (mine === q.answer ? "（你答对了）" : "（你选 " + esc(mine) + "，答错了）") + "</div><p>" + esc(q.explain || "") + "</p>";
@@ -4061,12 +4381,13 @@ function renderPracticeInner() {
       }
     } else {
       /* 写作题：先自己写，再自查看范文（跟翻译板块一样的流程） */
-      html += '<label>先自己写一遍（写完再点自查）</label><textarea id="essay-' + q.id + '" placeholder="在这里写你的作文……"></textarea>';
+      html += '<label>先自己写一遍（写完再点自查）</label><textarea id="essay-' + q.id + '" oninput="practiceEssayInput(\'' + q.id + '\',this.value)" placeholder="在这里写你的作文……（不会先点下一题跳过，草稿会自动保存）">' + esc(practiceEssays[q.id] || "") + '</textarea>';
       html += '<button class="btn ghost small" onclick="this.nextElementSibling.classList.toggle(\'open\')">自查：查看范文与点评</button>';
       html += '<div class="answer-box"><div class="right-ans"><b>范文：</b></div><pre class="light">' + esc(q.answer || "") + '</pre><p>' + esc(q.explain || "") + "</p></div>";
     }
     html += "</div>";
   });
+  html += qnavHTML("practice-" + m.id, (m.questions || []).length, (m.questions || []).map(function (q) { return !!practiceAnswers[q.id] || !!practiceChecked[q.id] || !!((practiceEssays[q.id] || "").trim()); }));
   $("view-practice").innerHTML = html;
 }
 function renderPractice() {
@@ -4113,9 +4434,9 @@ function renderMistakes() {
   html += "</div>";
   var list = getMistakes().filter(function (x) { return curMisFilter === "all" || x.module === curMisFilter; });
   if (!list.length) html += '<p class="muted">错题库是空的。做题错了点“加入错题库”，或在下面手动添加。</p>';
-  list.forEach(function (x) {
+  list.forEach(function (x, xi) {
     var mname = (moduleById(x.module) || {}).name || x.module;
-    html += '<div class="card"><h3>' + esc(x.title || "") + (mname ? ' <span class="badge topic">' + esc(mname) + "</span>" : "") + (x.mastered ? ' <span class="done-mark">已掌握</span>' : "") + "</h3>";
+    html += '<div' + qAnchorAttrs("mistakes", xi, "card") + '><h3>' + esc(x.title || "") + (mname ? ' <span class="badge topic">' + esc(mname) + "</span>" : "") + (x.mastered ? ' <span class="done-mark">已掌握</span>' : "") + "</h3>";
     if (x.question) html += "<p><b>题面：</b>" + esc(x.question) + "</p>";
     html += '<div class="my-ans"><b>我的答案：</b>' + esc(x.myAnswer || "") + '</div><div class="right-ans"><b>正确答案：</b>' + esc(x.correctAnswer || "") + "</div>";
     html += "<p><b>错误本身：</b>" + esc(x.errorItself || "") + "</p>";
@@ -4124,6 +4445,7 @@ function renderMistakes() {
     html += '<div><button class="btn ghost small" onclick="setMistakeMastered(\'' + x.id + "'," + (!x.mastered) + ');renderMistakes()">' + (x.mastered ? "取消已掌握" : "标为已掌握") + '</button><button class="btn danger small" onclick="deleteMistake(\'' + x.id + '\');renderMistakes()">删除</button></div>';
     html += "</div>";
   });
+  html += qnavHTML("mistakes", list.length, list.map(function (x) { return !!x.mastered; }));
   html += "</div>";
   /* 添加表单 */
   html += '<div class="card" id="mis-form"><h2>手动添加错题</h2><p class="muted">标 <b style="color:var(--red)">*</b> 的都要填，缺一项不能保存。</p>';
