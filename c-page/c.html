@@ -149,6 +149,44 @@
 var DATA = window.C_LESSONS;
 var PROGRESS_KEY = "c-progress";
 var MISTAKES_KEY = "c-mistakes";
+/* 答题草稿：边写边存，退出/刷新/关浏览器再回来恢复（2026-12-22 她报答案丢失后补） */
+var CODE_DRAFT_KEY = "c-code-drafts";     /* 练习编程题：{题id: {code, judgeHtml, judgeStatus, addedId, answerOpen}} */
+var THEORY_DRAFT_KEY = "c-theory-drafts"; /* 理论题会话：{知识点id: {index, chosen[], answeredCurrent, autoAdded}} */
+var UI_STATE_KEY = "c-ui-state";          /* 界面位置：{tab, bankSection, bankFilter}，回来落回原处 */
+function loadJsonKey(key, fallback) {
+  try { var v = JSON.parse(localStorage.getItem(key)); return v == null ? fallback : v; }
+  catch (e) { return fallback; }
+}
+function saveJsonKey(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+}
+function loadCodeDrafts() { return loadJsonKey(CODE_DRAFT_KEY, {}); }
+function getCodeDraft(pid) { return loadCodeDrafts()[pid] || null; }
+function patchCodeDraft(pid, patch) {
+  var drafts = loadCodeDrafts();
+  var d = drafts[pid] || {};
+  for (var k in patch) d[k] = patch[k];
+  d.updatedAt = Date.now();
+  drafts[pid] = d;
+  saveJsonKey(CODE_DRAFT_KEY, drafts);
+  return d;
+}
+function clearCodeDraft(pid) {
+  var drafts = loadCodeDrafts();
+  delete drafts[pid];
+  saveJsonKey(CODE_DRAFT_KEY, drafts);
+}
+/* 代码框输入即存（不防抖、不等失焦）：切页签/刷新/关页面都不丢 */
+function saveCodeDraftInput(pid, value) { patchCodeDraft(pid, { code: value }); }
+function loadTheoryDrafts() { return loadJsonKey(THEORY_DRAFT_KEY, {}); }
+function saveUiState(tab) {
+  var prev = loadJsonKey(UI_STATE_KEY, {});
+  saveJsonKey(UI_STATE_KEY, {
+    tab: tab || prev.tab || "map",
+    bankSection: (typeof bankSection !== "undefined" ? bankSection : prev.bankSection) || "code",
+    bankFilter: (typeof bankFilter !== "undefined" ? bankFilter : prev.bankFilter) || { topic: "all", level: "all", keyword: "" }
+  });
+}
 
 function esc(s) {
   return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -266,6 +304,9 @@ function findTopic(topicId) {
 function switchTab(tab) {
   /* 考试中途点页签 = 退出考试；考试进度已保存，可断点续做 */
   if (examState) { captureExamAnswers(); saveExamProgress(); stopExamTimers(); examState = null; }
+  if (typeof theoryState !== "undefined" && theoryState) saveTheorySession();
+  saveAllVisibleCodeDrafts();
+  saveUiState(tab);
   ["map", "bank", "errors", "prompt", "cheat", "ai"].forEach(function (t) {
     document.getElementById("tab-" + t).classList.toggle("active", t === tab);
     document.getElementById("view-" + t).style.display = t === tab ? "" : "none";
@@ -298,7 +339,11 @@ function renderMap() {
     var fBest = fullBestForModule(mn);
     html += '<div class="card"><h2>' + esc(m.num) + " " + esc(m.title) + '</h2><p class="muted">' + esc(m.desc) + " · 本模块已做对 " + mDone + " / " + mTotal + " 道</p>";
     html += '<p class="muted">模块测试：' + (qRecs.length ? "考过 " + qRecs.length + " 次，最高分 " + qBest + "/100" : "还没考过") + " · 全模块测试本模块最高：" + (fBest ? fBest.correct + "/" + fBest.total : "未考过") + '</p>';
-    html += '<button class="btn" onclick="startModuleTest(' + mn + ')">模块测试（15 题 · 60 分钟）</button>';
+    var modProg = loadModuleProgress();
+    var modBtn = (modProg && modProg.module === mn && computeResumeRemaining(modProg, Date.now()) > 0)
+      ? "继续模块测试（已答 " + (modProg.answeredCount || 0) + " / 15 题）"
+      : "模块测试（15 题 · 60 分钟）";
+    html += '<button class="btn" onclick="startModuleTest(' + mn + ')">' + modBtn + '</button>';
     m.topics.forEach(function (t) {
       html += '<div class="card" style="background:#fafbff"><div class="topic-head" onclick="toggleTopic(\'' + t.id + '\')"><b>' + esc(t.title) + '</b><span class="muted">' + t.problems.length + ' 道题 · 点击展开讲解</span></div>';
       html += '<div id="topic-' + t.id + '" style="display:none">';
@@ -403,7 +448,10 @@ function bankSubnavHtml() {
   return html + "</div>";
 }
 function setBankSection(section) {
+  if (typeof theoryState !== "undefined" && theoryState) saveTheorySession();
+  saveAllVisibleCodeDrafts();
   bankSection = section;
+  saveUiState("bank");
   renderBank();
 }
 function renderBank() {
@@ -436,7 +484,9 @@ function renderBankCode() {
   renderBankList();
 }
 function renderBankList() {
+  saveUiState("bank");
   var progress = loadProgress();
+  var codeDrafts = loadCodeDrafts();
   var html = "";
   var shown = 0;
   DATA.modules.forEach(function (m) {
@@ -469,13 +519,16 @@ function renderBankList() {
         html += '<p class="muted">输入说明：' + esc(p.input) + "<br>输出说明：" + esc(p.output) + "</p>";
         html += "<p><b>输入/输出示例：</b></p><pre class=\"light\">示例输入：" + esc(p.sampleIn) + "\n示例输出：" + esc(p.sampleOut) + "</pre>";
         html += "<details><summary>思路提示（点开显示）</summary><p>" + esc(p.hint) + "</p></details>";
-        html += '<label>在这里写代码，点“运行判题”真编译运行，和示例输出比对</label><textarea class="code-input" id="ans-' + p.id + '" onkeydown="codeTabKey(event)">' + esc(CODE_SKELETON) + "</textarea>";
+        var draft = codeDrafts[p.id] || null;
+        if (draft && draft.addedId) judgeAddedIds[p.id] = draft.addedId;
+        html += '<label>在这里写代码，点“运行判题”真编译运行，和示例输出比对（边写边存，退出回来还在）</label><textarea class="code-input" id="ans-' + p.id + '" onkeydown="codeTabKey(event)" oninput="saveCodeDraftInput(\'' + p.id + '\', this.value)">' + esc(draft && draft.code != null ? draft.code : CODE_SKELETON) + "</textarea>";
         html += '<button class="btn" onclick="runJudgeBank(\'' + p.id + '\')">运行判题</button>';
-        html += '<div id="judge-' + p.id + '"></div>';
+        html += '<div id="judge-' + p.id + '">' + (draft && draft.judgeHtml ? draft.judgeHtml : "") + '</div>';
         html += '<button class="btn" onclick="toggleAnswer(\'' + p.id + '\')">自查</button>';
         html += '<button class="btn ghost" onclick="markCorrect(\'' + p.id + '\')">我做对了</button>';
         html += '<button class="btn danger" onclick="openMistakeForm(\'' + p.id + '\')">我做错了，记入错题库</button>';
-        html += '<div class="answer-box" id="answer-' + p.id + '"><h3>参考答案</h3><pre>' + esc(p.answer) + "</pre><h3>解析</h3><p>" + esc(p.analysis) + "</p></div>";
+        html += '<button class="btn ghost small" onclick="clearCodeDraftUi(\'' + p.id + '\')">清空重写</button>';
+        html += '<div class="answer-box' + (draft && draft.answerOpen ? " open" : "") + '" id="answer-' + p.id + '"><h3>参考答案</h3><pre>' + esc(p.answer) + "</pre><h3>解析</h3><p>" + esc(p.analysis) + "</p></div>";
         html += "</div>";
       });
       html += "</div>";
@@ -491,7 +544,27 @@ function toggleTopicBank(topicId) {
 }
 function toggleAnswer(pid) {
   var el = document.getElementById("answer-" + pid);
-  if (el) el.classList.toggle("open");
+  if (el) {
+    el.classList.toggle("open");
+    patchCodeDraft(pid, { answerOpen: !!(el.classList && el.classList.contains && el.classList.contains("open")) });
+  }
+}
+/* 清空重写：她主动确认才清草稿；已进错题库的那条不跟着删 */
+function clearCodeDraftUi(pid) {
+  var draft = getCodeDraft(pid);
+  if (draft && draft.code && draft.code !== CODE_SKELETON &&
+      !confirm("确定清空这道题已写的代码和判题结果，重新开始吗？")) return;
+  clearCodeDraft(pid);
+  delete judgeAddedIds[pid];
+  renderBankList();
+}
+/* 退出前兜底：把页面上所有代码框当前内容落盘（正常输入已即时存，这里防 Tab 插入等漏网） */
+function saveAllVisibleCodeDrafts() {
+  if (!document.querySelectorAll) return;
+  var tas = document.querySelectorAll('textarea[id^="ans-"]');
+  for (var i = 0; i < tas.length; i++) {
+    patchCodeDraft(tas[i].id.slice(4), { code: tas[i].value });
+  }
 }
 function markCorrect(pid) {
   var p = loadProgress();
@@ -513,6 +586,7 @@ function openMistakeForm(pid) {
   var myCode = "";
   var ta = document.getElementById("ans-" + pid);
   if (ta) myCode = ta.value;
+  if (!myCode) { var d0 = getCodeDraft(pid); if (d0 && d0.code) myCode = d0.code; }
   openMistakeModal({
     title: found.title,
     topic: topicTitle,
@@ -962,6 +1036,10 @@ function codeTabKey(e) {
   var s = ta.selectionStart, en = ta.selectionEnd;
   ta.value = ta.value.slice(0, s) + "    " + ta.value.slice(en);
   ta.selectionStart = ta.selectionEnd = s + 4;
+  /* 程序改 value 不会自动触发 oninput，手动补发，草稿/考试作答才能即时落盘 */
+  if (ta.dispatchEvent && typeof Event !== "undefined") {
+    try { ta.dispatchEvent(new Event("input", { bubbles: true })); } catch (err) {}
+  }
 }
 /* 本次打开页面期间，练习题库判题自动记入错题库的题：之后判对了就撤掉（和考试改判一致） */
 var judgeAddedIds = {};
@@ -971,20 +1049,38 @@ async function runJudgeBank(pid) {
   var p = found.problem;
   var ta = document.getElementById("ans-" + pid);
   var box = document.getElementById("judge-" + pid);
-  var code = ta ? ta.value : "";
+  var draft0 = getCodeDraft(pid);
+  if (draft0 && draft0.addedId && !judgeAddedIds[pid]) judgeAddedIds[pid] = draft0.addedId;
+  var code = ta ? ta.value : (draft0 && draft0.code) || "";
+  patchCodeDraft(pid, { code: code });
   if (box) box.innerHTML = '<p class="muted">正在编译运行…</p>';
   var r = await judgeCode(code, p.sampleIn, p.sampleOut);
-  if (box) box.innerHTML = judgeFeedbackHtml(r);
+  var feedback = judgeFeedbackHtml(r);
+  if (box) box.innerHTML = feedback;
+  patchCodeDraft(pid, { code: code, judgeHtml: feedback, judgeStatus: r.status });
   if (r.status === "ok") {
     var prog = loadProgress();
     prog[pid] = "correct";
     saveProgress(prog);
     if (judgeAddedIds[pid]) { removeMistakeById(judgeAddedIds[pid]); delete judgeAddedIds[pid]; }
+    patchCodeDraft(pid, { addedId: null });
   } else if (r.status === "wrong" || r.status === "compile" || r.status === "timeout") {
     /* 判错自动进错题库（同一题只记一次，她提交的代码记为错答）；后端没开不记 */
     var q = { kind: "practice", id: p.id, topicTitle: found.module.title + " · " + found.topic.title, title: p.title, answer: p.answer, analysis: p.analysis };
     var added = autoAddExamMistake(q, code, "判题没通过");
     if (added) judgeAddedIds[pid] = added.id;
+    else if (judgeAddedIds[pid]) {
+      /* 改了代码再判错：不重复进库，把已记那条的错答更新成最新代码 */
+      var list = loadMistakes();
+      var target = null;
+      list.forEach(function (mm) { if (mm.id === judgeAddedIds[pid]) target = mm; });
+      if (target && target.myCode !== code) {
+        target.myCode = code;
+        saveMistakes(list);
+        updateMistakeInDB(target);
+      }
+    }
+    patchCodeDraft(pid, { addedId: judgeAddedIds[pid] || null });
   }
 }
 
@@ -1303,6 +1399,8 @@ function saveExamProgress() {
     readingAnswers: examState.readingAnswers || {},
     codes: examState.codes || {},
     judgments: examState.judgments || {},
+    judgeFeedback: examState.judgeFeedback || {},
+    scrollY: (typeof window !== "undefined" && window.scrollY != null) ? window.scrollY : (examState.scrollY || 0),
     answeredCount: examAnsweredCount(examState),
     startedAt: examState.startedAt,
     remainingMs: remain,
@@ -1333,6 +1431,7 @@ function ensureExamAnswerState(st) {
   if (!st.readingAnswers) st.readingAnswers = {};
   if (!st.codes) st.codes = {};
   if (!st.judgments) st.judgments = {};
+  if (!st.judgeFeedback) st.judgeFeedback = {};
   if (!st.config) st.config = paperConfig(st.kind);
   if (!st.minutes) st.minutes = st.config.minutes;
   return st;
@@ -1452,7 +1551,7 @@ function examQuestionHtml(q, i) {
       + '" onkeydown="codeTabKey(event)" oninput="examCodeInput(' + i + ')">'
       + esc(examState.codes[q.id] || CODE_SKELETON) + "</textarea>";
     html += '<button class="btn small" onclick="runJudgeExam(' + i + ')">运行判题（自测）</button>';
-    html += '<div id="exam-judge-result-' + i + '"></div>';
+    html += '<div id="exam-judge-result-' + i + '">' + (examState.judgeFeedback[q.id] || "") + '</div>';
   }
   html += "</div>";
   return html;
@@ -1548,7 +1647,10 @@ async function runJudgeExam(i) {
   saveExamProgress();
   if (box) box.innerHTML = '<p class="muted">正在编译运行…</p>';
   var r = await judgeCode(code, q.sampleIn, q.sampleOut);
-  if (box) box.innerHTML = judgeFeedbackHtml(r, true);
+  var feedback = judgeFeedbackHtml(r, true);
+  if (box) box.innerHTML = feedback;
+  examState.judgeFeedback[q.id] = feedback;
+  saveExamProgress();
 }
 function startExamTimer() {
   updateExamTimer();
@@ -1578,6 +1680,8 @@ function renderExamPaper() {
   html += "</div>";
   showExamView(html);
   examState.domRendered = true;
+  /* 续考回来落回上次看到的位置，不用从头往下找 */
+  if (examState.scrollY && window.scrollTo) window.scrollTo(0, examState.scrollY);
   startExamTimer();
   examState.saveTimerId = setInterval(function () { if (examState) saveExamProgress(); }, 10000);
   saveExamProgress();
@@ -1607,6 +1711,8 @@ function makeExamState(kind, idNum, questions, saved, deadline, startedAt, confi
     readingAnswers: (saved && saved.readingAnswers) || {},
     codes: (saved && saved.codes) || {},
     judgments: (saved && saved.judgments) || {},
+    judgeFeedback: (saved && saved.judgeFeedback) || {},
+    scrollY: (saved && saved.scrollY) || 0,
     config: config || paperConfig(kind),
     startedAt: startedAt, deadline: deadline,
     timerId: null, saveTimerId: null, submitting: false, domRendered: false
@@ -1621,6 +1727,25 @@ function startModuleTest(moduleNum, forceNew) {
   var cfg = paperConfig("module");
   var saved = forceNew ? null : loadModuleProgress();
   if (forceNew) clearModuleProgress();
+  if (saved && saved.module !== moduleNum && computeResumeRemaining(saved, Date.now()) <= 0) {
+    /* 另一模块的进度已超时：先按已保存作答自动交卷判分，不悄悄丢掉 */
+    var expiredQ = restoreSavedQuestions(saved);
+    if (expiredQ.length === paperTotalQuestions(cfg)) {
+      examState = makeExamState("module", saved.module, expiredQ, saved,
+        Date.now(), saved.startedAt || Date.now(), cfg);
+      submitExam(true);
+      return;
+    }
+    clearModuleProgress();
+    saved = null;
+  }
+  if (saved && saved.module !== moduleNum && computeResumeRemaining(saved, Date.now()) > 0) {
+    /* 另一模块还有没考完的进度：确认后才覆盖，取消就先去把那套考完 */
+    if (!confirm("「" + DATA.modules[saved.module - 1].title + "」模块测试还没考完（已答 " + (saved.answeredCount || 0)
+        + " 题），开始这个模块会清掉那套进度。确定吗？")) return;
+    clearModuleProgress();
+    saved = null;
+  }
   if (saved && saved.module === moduleNum) {
     var restored = restoreSavedQuestions(saved);
     if (restored.length === paperTotalQuestions(cfg)) {
@@ -1666,6 +1791,15 @@ function renderFullHome() {
         + '<button class="btn" onclick="startFullSet(' + prog.set + ', true)">继续上次测试</button> '
         + '<button class="btn danger" onclick="abandonFullTest()">放弃本次测试</button></div>';
     } else {
+      /* 离开期间超时：按已保存作答自动交卷判分，不把答案清掉 */
+      var expired = restoreSavedQuestions(prog);
+      if (expired.length === paperTotalQuestions(cfg) || (expired.length === 20 && !prog.version)) {
+        examState = makeExamState("full", prog.set, expired, prog,
+          Date.now(), prog.startedAt || Date.now(),
+          expired.length === 20 && !prog.version ? legacyFullConfig(expired) : cfg);
+        submitExam(true);
+        return;
+      }
       clearFullProgress();
     }
   }
@@ -1687,7 +1821,24 @@ function renderFullHome() {
 }
 function startFullSet(setNum, resume) {
   var cfg = paperConfig("full");
-  var saved = resume ? loadFullProgress() : null;
+  var saved = loadFullProgress();
+  if (!resume && saved && computeResumeRemaining(saved, Date.now()) <= 0) {
+    /* 上次那套已超时：先去选卷页按已保存作答自动交卷，不被新卷冲掉 */
+    renderFullHome();
+    return;
+  }
+  if (!resume && saved && computeResumeRemaining(saved, Date.now()) > 0) {
+    /* 有没考完的进度时点「开始考试」：先确认，取消则继续上次那套，答案不被新卷冲掉 */
+    if (!confirm("第 " + saved.set + " 套还没考完（已答 " + (saved.answeredCount || 0)
+        + " 题）。确定放弃它、重新开始第 " + setNum + " 套吗？点取消继续上次那套。")) {
+      resume = true;
+      setNum = saved.set;
+    } else {
+      clearFullProgress();
+      saved = null;
+    }
+  }
+  if (!resume) saved = null;
   if (saved && saved.set === setNum) {
     var restored = restoreSavedQuestions(saved);
     var isNewPaper = restored.length === paperTotalQuestions(cfg);
@@ -2058,6 +2209,24 @@ window.C_THEORY = {
 };
 
 var theoryState = null; /* {topicId, moduleTitle, topicTitle, questions, index, chosen[], answeredCurrent, autoAdded{}} */
+/* 理论题答到一半退出：会话（当前题号/每题已选/自动进库记录）落盘，回来接着答 */
+function saveTheorySession() {
+  if (!theoryState) return;
+  var drafts = loadTheoryDrafts();
+  drafts[theoryState.topicId] = {
+    index: theoryState.index,
+    chosen: theoryState.chosen.slice(),
+    answeredCurrent: !!theoryState.answeredCurrent,
+    autoAdded: theoryState.autoAdded || {},
+    updatedAt: Date.now()
+  };
+  saveJsonKey(THEORY_DRAFT_KEY, drafts);
+}
+function clearTheoryDraft(topicId) {
+  var drafts = loadTheoryDrafts();
+  delete drafts[topicId];
+  saveJsonKey(THEORY_DRAFT_KEY, drafts);
+}
 function theoryMount() {
   /* 理论题界面挂在练习题库的 bank-section 里；壳不在时先把子页签切到理论题并重建 */
   var el = document.getElementById("bank-section");
@@ -2069,7 +2238,9 @@ function theoryMount() {
   return el;
 }
 function renderTheory() {
+  if (theoryState) saveTheorySession();
   theoryState = null;
+  var theoryDrafts = loadTheoryDrafts();
   var progress = loadTheoryProgress();
   var totalQ = 0, totalAnswered = 0, totalCorrect = 0;
   DATA.modules.forEach(function (m) {
@@ -2086,7 +2257,9 @@ function renderTheory() {
     m.topics.forEach(function (t) {
       var st = theoryProgressFor(t.id, progress);
       var pct = st.total ? Math.round(st.answered / st.total * 100) : 0;
-      var btnText = st.answered === 0 ? "开始答题" : (st.answered >= st.total ? "再答一遍" : "继续答题");
+      var draft = theoryDrafts[t.id];
+      var btnText = draft ? "继续答题（第 " + (Math.min(draft.index, st.total - 1) + 1) + " 题）"
+        : (st.answered === 0 ? "开始答题" : (st.answered >= st.total ? "再答一遍" : "继续答题"));
       html += '<div class="card" style="background:#fafbff"><b>' + esc(t.title) + '</b> <span class="badge basic">理论</span>'
         + '<span class="muted">' + st.total + ' 道 · 已答 ' + st.answered + ' · 答对 ' + st.correct + "</span>"
         + '<div class="pbar"><i style="width:' + pct + '%"></i></div>'
@@ -2096,19 +2269,46 @@ function renderTheory() {
   });
   theoryMount().innerHTML = html;
 }
-function startTheory(topicId) {
+function startTheory(topicId, forceNew) {
   var c = collectTopicTheory(topicId);
   if (!c || !c.questions.length) return;
+  if (forceNew) clearTheoryDraft(topicId);
+  var chosen = c.questions.map(function () { return -1; });
+  var index = 0, answeredCurrent = false, autoAdded = {};
+  var draft = forceNew ? null : loadTheoryDrafts()[topicId];
+  if (draft && draft.chosen && draft.chosen.length === c.questions.length) {
+    /* 有会话草稿：恢复题号、每题已选、当前题判分状态、自动进库记录 */
+    chosen = draft.chosen.slice();
+    index = Math.max(0, Math.min(draft.index || 0, c.questions.length - 1));
+    answeredCurrent = !!draft.answeredCurrent && chosen[index] !== -1;
+    autoAdded = draft.autoAdded || {};
+  } else if (!forceNew) {
+    /* 旧版没有会话草稿：用已保存的每题进度重建（答到一半的旧会话也能接上）；
+       全部答完的按「再答一遍」从头开始 */
+    var progress = loadTheoryProgress();
+    var answeredCount = 0;
+    c.questions.forEach(function (q, i) {
+      var r = progress[q.id];
+      if (r && r.chosen != null) { chosen[i] = r.chosen; answeredCount++; }
+    });
+    if (answeredCount > 0 && answeredCount < c.questions.length) {
+      index = chosen.indexOf(-1);
+      if (index === -1) index = c.questions.length - 1;
+    } else {
+      chosen = c.questions.map(function () { return -1; });
+    }
+  }
   theoryState = {
     topicId: topicId,
     moduleTitle: c.module.title,
     topicTitle: c.module.title + " · " + c.topic.title,
     questions: c.questions,
-    index: 0,
-    chosen: c.questions.map(function () { return -1; }),
-    answeredCurrent: false,
-    autoAdded: {}
+    index: index,
+    chosen: chosen,
+    answeredCurrent: answeredCurrent,
+    autoAdded: autoAdded
   };
+  saveTheorySession();
   renderTheoryQuestion();
 }
 function renderTheoryQuestion() {
@@ -2176,12 +2376,14 @@ function answerTheory(idx) {
     removeMistakeById(st.autoAdded[q.id]);
     delete st.autoAdded[q.id];
   }
+  saveTheorySession();
   renderTheoryQuestion();
 }
 function prevTheory() {
   if (!theoryState || theoryState.index <= 0) return;
   theoryState.index--;
   theoryState.answeredCurrent = false; /* 回看已答题时可重新作答 */
+  saveTheorySession();
   renderTheoryQuestion();
 }
 function nextTheory() {
@@ -2189,16 +2391,18 @@ function nextTheory() {
   if (theoryState.index >= theoryState.questions.length - 1) { renderTheoryScore(); return; }
   theoryState.index++;
   theoryState.answeredCurrent = false;
+  saveTheorySession();
   renderTheoryQuestion();
 }
 function renderTheoryScore() {
   if (!theoryState) return;
   var st = theoryState;
+  clearTheoryDraft(st.topicId); /* 这一组答完看得分：会话草稿清掉，再答一遍从头开始 */
   var correctCount = 0;
   st.questions.forEach(function (q, i) { if (st.chosen[i] === q.correct) correctCount++; });
   var html = '<div class="card"><h2>' + esc(st.topicTitle) + ' · 本组得分</h2>'
     + "<p>答对 <b>" + correctCount + " / " + st.questions.length + "</b> 道。</p>"
-    + '<button class="btn" onclick="startTheory(\'' + st.topicId + '\')">再答一遍</button> '
+    + '<button class="btn" onclick="startTheory(\'' + st.topicId + '\', true)">再答一遍</button> '
     + '<button class="btn ghost" onclick="renderTheory()">返回理论题列表</button> '
     + '<button class="btn ghost" onclick="switchTab(\'errors\')">去错题库看看</button></div>';
   var wrong = [];
@@ -2220,7 +2424,33 @@ function renderTheoryScore() {
 }
 
 /* ---------- 初始化 ---------- */
-renderMap();
+/* 关页面/切后台前兜底落盘（正常作答已边写边存，这里防最后一笔漏网） */
+function saveAllDraftsOnExit() {
+  if (examState) { captureExamAnswers(); saveExamProgress(); }
+  if (typeof theoryState !== "undefined" && theoryState) saveTheorySession();
+  saveAllVisibleCodeDrafts();
+}
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("beforeunload", saveAllDraftsOnExit);
+  window.addEventListener("pagehide", saveAllDraftsOnExit);
+}
+if (typeof document !== "undefined" && document.addEventListener) {
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") saveAllDraftsOnExit();
+  });
+}
+/* 刷新/重开回来落回上次的页签和练习题库子页签（考试不自动进，选卷页有继续入口） */
+(function restoreUiState() {
+  var ui = loadJsonKey(UI_STATE_KEY, null);
+  if (ui) {
+    if (ui.bankSection) bankSection = ui.bankSection;
+    if (ui.bankFilter) bankFilter = ui.bankFilter;
+    var tabs = ["map", "bank", "errors", "prompt", "cheat", "ai"];
+    switchTab(tabs.indexOf(ui.tab) !== -1 ? ui.tab : "map");
+  } else {
+    renderMap();
+  }
+})();
 syncMistakesFromDB(); /* 开着后端时把数据库里的错题合并进来；没开也无影响 */
 </script>
 </body>
