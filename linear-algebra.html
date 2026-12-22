@@ -92,6 +92,7 @@
   .exam-nav-num.answered.current, .exam-nav-num.correct.current, .exam-nav-num.wrong.current { color: #fff; }
   .exam-nav-num:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   .exam-nav-spacer { height: 120px; }
+  .jump-nav-pos { flex: none; font-size: 14px; color: var(--muted); white-space: nowrap; }
   .mark-btn.on-good { background: var(--green); border-color: var(--green); color: #fff; }
   .mark-btn.on-bad { background: var(--red); border-color: var(--red); color: #fff; }
   .result-correct { color: var(--green); font-weight: bold; }
@@ -148,7 +149,7 @@ function saveAnswer(key, val) { var a = getAnswers(); if (val) a[key] = val; els
 /* 答题区：写的内容按题目 id 存 la-answers，刷新/切换知识点回来还在 */
 function answerBoxHTML(key, placeholder, answers) {
   var val = answers ? (answers[key] || "") : answerOf(key);
-  return '<div class="answer-box"><textarea id="ansbox-' + key + '" placeholder="' + placeholder + '" oninput="saveAnswer(\'' + key + '\', this.value)">' + esc(val) + '</textarea></div>';
+  return '<div class="answer-box"><textarea id="ansbox-' + key + '" placeholder="' + placeholder + '" oninput="saveAnswer(\'' + key + '\', this.value);jumpNavAnswered(\'' + key + '\', this.value)">' + esc(val) + '</textarea></div>';
 }
 /* 自查/看答案展开状态也存下来：切页签/刷新回来还是展开的，自评高亮一起回来 */
 function getOpenAnswers() { return storeGet("la-open-answers", {}); }
@@ -174,6 +175,7 @@ function restoreScrollPos(t) { try { var y = (getUiState().scroll || {})[t]; if 
 function showTab(t) {
   saveScrollPos();
   examNavState = null; /* 离开测试视图就撤掉题目导航，滚动同步不再动作 */
+  jumpNavState = null; /* 练习/章节/错题库的跳题导航同样撤掉，进新页签再按场景重建 */
   if (quizState) { quizSaveProgress(); quitQuizTimer(); quizState = null; } // 切走页签则暂停章节测试，断点已存，回来可续做
   if (fullState) { fullSaveProgress(); fullStopTimer(); fullState = null; } // 切走页签则暂停全书测试，断点已存，回来可续做
   curTab = t;
@@ -404,8 +406,15 @@ function renderChapters() {
   html += '</select></div></div><div id="chBody"></div>';
   document.getElementById("main").innerHTML = html; renderChapter();
 }
+var chapterJumpItems = []; /* 本章所有可答题（知识点例题/练习题/方法例题）按页面顺序，跳题导航用 */
+function chapterJumpAdd(key, answers, attempts) {
+  var idx = chapterJumpItems.length;
+  chapterJumpItems.push({ key: key, anchor: "chQ-" + idx, answered: jumpAnsweredOf(key, answers, attempts) });
+  return idx;
+}
 function renderChapter() {
   var c = CHAPTERS[curChapter - 1]; if (!c) return;
+  chapterJumpItems = [];
   saveUiState({ chapter: curChapter });
   var prog = getProgress();
   var answers = getAnswers(), attempts = getAttempts();
@@ -449,10 +458,11 @@ function renderChapter() {
         + '<p><b>什么时候用：</b>' + esc(m.when) + '</p>'
         + '<p><b>步骤：</b></p><ol>' + (m.steps || []).map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>';
       if (m.example) {
-        html += '<p><b>例题：</b>' + esc(m.example.q) + '</p>'
+        var mIdx = chapterJumpAdd("mx-" + m.id, answers, attempts);
+        html += '<div class="exam-q" id="chQ-' + mIdx + '"><p><b>例题：</b>' + esc(m.example.q) + '</p>'
           + answerBoxHTML("mx-" + m.id, "先在这里写过程和答案，再点看答案对照", answers)
           + '<button class="btn small" data-label="看答案" onclick="toggleAns(\'mx-' + m.id + '\', this)">' + toggleLabel("mx-" + m.id, "看答案") + '</button>'
-          + '<div id="mx-' + m.id + '" class="' + ansClass("mx-" + m.id) + '"><p><b>答案：</b>' + esc(m.example.a) + '</p><p><b>解析：</b>' + esc(m.example.s) + '</p></div>';
+          + '<div id="mx-' + m.id + '" class="' + ansClass("mx-" + m.id) + '"><p><b>答案：</b>' + esc(m.example.a) + '</p><p><b>解析：</b>' + esc(m.example.s) + '</p></div></div>';
       }
       html += '</div>';
     });
@@ -460,7 +470,10 @@ function renderChapter() {
   }
   // 本章公式小结
   html += '<div class="card"><h2>本章公式小结</h2>' + formulaTableHTML(c.formulas || []) + '</div>';
-  var body = document.getElementById("chBody"); if (body) { body.innerHTML = html; renderMath(body); }
+  /* 跳题导航：本章例题/练习题/方法例题都能上一题/下一题跳，没答也能跳过 */
+  jumpNavSetup("chapter", "chapter-" + c.num, chapterJumpItems);
+  html += '<div class="exam-nav-spacer"></div>' + jumpNavBarHTML();
+  var body = document.getElementById("chBody"); if (body) { body.innerHTML = html; renderMath(body); jumpNavRefresh(); }
 }
 function pointHTML(p, prog, answers, attempts) {
   var learned = !!(prog && prog[p.id]);
@@ -473,12 +486,16 @@ function pointHTML(p, prog, answers, attempts) {
     html += '<div class="pit"><b>易错点：</b><ul>' + p.pitfalls.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join("") + '</ul></div>';
   }
   if (p.example) {
-    html += '<p><b>例题：</b>' + esc(p.example.q) + '</p>'
+    var exIdx = chapterJumpAdd("ex-" + p.id, answers, attempts);
+    html += '<div class="exam-q" id="chQ-' + exIdx + '"><p><b>例题：</b>' + esc(p.example.q) + '</p>'
       + answerBoxHTML("ex-" + p.id, "先在这里写过程和答案，再点看答案对照", answers)
       + '<button class="btn small" data-label="看答案" onclick="toggleAns(\'ex-' + p.id + '\', this)">' + toggleLabel("ex-" + p.id, "看答案") + '</button>'
-      + '<div id="ex-' + p.id + '" class="' + ansClass("ex-" + p.id) + '"><p><b>答案：</b>' + esc(p.example.a) + '</p><p><b>解析：</b>' + esc(p.example.s) + '</p></div>';
+      + '<div id="ex-' + p.id + '" class="' + ansClass("ex-" + p.id) + '"><p><b>答案：</b>' + esc(p.example.a) + '</p><p><b>解析：</b>' + esc(p.example.s) + '</p></div></div>';
   }
-  (p.exercises || []).forEach(function (e) { html += exerciseHTML(e, answers, attempts); });
+  (p.exercises || []).forEach(function (e) {
+    var qIdx = chapterJumpAdd(e.id, answers, attempts);
+    html += '<div class="exam-q" id="chQ-' + qIdx + '">' + exerciseHTML(e, answers, attempts) + '</div>';
+  });
   html += '<button class="btn small ' + (learned ? 'on' : 'ghost') + '" onclick="toggleLearned(\'' + p.id + '\')">' + (learned ? '✓ 已学完' : '标记学完') + '</button>';
   html += '</div>';
   return html;
@@ -503,6 +520,7 @@ function exerciseJudge(qid, ok) {
   var g = document.getElementById("ex-good-" + qid), b = document.getElementById("ex-bad-" + qid);
   if (g) g.classList.toggle("on-good", ok);
   if (b) b.classList.toggle("on-bad", !ok);
+  jumpNavAnswered(qid, null, true); /* 自评过算已答，题号填色 */
   if (!ok) autoAddMistake(qid);
   else removeSessionAutoMistake(qid);
 }
@@ -556,13 +574,14 @@ function renderPractice() {
   html += '</select><select id="prLv" onchange="curPracticeLevel=this.value;renderPracticeList()">'
     + ['全部', '基础', '进阶', '难题'].map(function (l) { return '<option' + (l === curPracticeLevel ? ' selected' : '') + '>' + l + '</option>'; }).join("")
     + '</select></div><p class="note">难题为跨知识点综合题，放在最后练。</p></div><div id="prList"></div>';
+  html += '<div class="exam-nav-spacer"></div><div id="jumpNavWrap"></div>';
   document.getElementById("main").innerHTML = html; renderPracticeList();
 }
 /* 练习列表分页渲染：300 道题一次全渲染（含每题答题区+隐藏答案）会堵住主线程，页签点了像没反应；
    先渲染前 PRACTICE_PAGE 道，点「加载更多」再往后追加，已写的作答和已展开的答案不受影响 */
 var PRACTICE_PAGE = 20, practiceShown = 0, practiceCache = [];
-function practiceCardHTML(x, answers, attempts) {
-  return '<div class="card"><p><span class="badge ch">第' + x.ch.num + '章</span><span class="muted">' + esc(x.pt.title) + '</span></p>'
+function practiceCardHTML(x, answers, attempts, idx) {
+  return '<div class="card exam-q" id="prQ-' + idx + '"><p><span class="badge ch">第' + x.ch.num + '章</span><span class="muted">' + esc(x.pt.title) + '</span></p>'
     + exerciseHTML(x.ex, answers, attempts) + '</div>';
 }
 function practiceMoreHTML() {
@@ -584,19 +603,26 @@ function renderPracticeList() {
   }
   saveUiState({ practiceCh: curPracticeCh, practiceLevel: curPracticeLevel, practiceShown: practiceShown });
   var answers = getAnswers(), attempts = getAttempts();
+  /* 跳题导航覆盖筛选后的全部题（不只是已渲染的）：跳到没渲染的题自动加载更多 */
+  jumpNavSetup("practice", "practice-" + curPracticeCh + "-" + curPracticeLevel, practiceCache.map(function (x, i) {
+    return { key: x.ex.id, anchor: "prQ-" + i, answered: jumpAnsweredOf(x.ex.id, answers, attempts) };
+  }));
   var html = '<p class="muted">共 ' + practiceCache.length + ' 道题，先显示前 ' + practiceShown + ' 道</p><div id="prItems">';
-  practiceCache.slice(0, practiceShown).forEach(function (x) { html += practiceCardHTML(x, answers, attempts); });
+  practiceCache.slice(0, practiceShown).forEach(function (x, i) { html += practiceCardHTML(x, answers, attempts, i); });
   html += '</div><div id="prMore">' + practiceMoreHTML() + '</div>';
   var el = document.getElementById("prList"); if (el) { el.innerHTML = html; renderMath(el); }
+  var wrap = document.getElementById("jumpNavWrap"); if (wrap) wrap.innerHTML = jumpNavBarHTML();
+  jumpNavRefresh();
 }
 function loadMorePractice() {
   var items = document.getElementById("prItems"); if (!items) return;
   var answers = getAnswers(), attempts = getAttempts();
+  var startIdx = practiceShown;
   var next = practiceCache.slice(practiceShown, practiceShown + PRACTICE_PAGE);
   practiceShown += next.length;
   saveUiState({ practiceShown: practiceShown });
   var chunk = document.createElement("div");
-  chunk.innerHTML = next.map(function (x) { return practiceCardHTML(x, answers, attempts); }).join("");
+  chunk.innerHTML = next.map(function (x, i) { return practiceCardHTML(x, answers, attempts, startIdx + i); }).join("");
   items.appendChild(chunk);
   renderMath(chunk);
   var more = document.getElementById("prMore"); if (more) more.innerHTML = practiceMoreHTML();
@@ -706,10 +732,13 @@ function addMistake(qid, btn) {
 }
 function renderMistakes() {
   var list = getMistakes();
+  jumpNavSetup("mistakes", "mistakes-" + list.map(function (m) { return m.id; }).join(","), list.map(function (m, i) {
+    return { key: "mistake:" + m.id, anchor: "mistake-" + m.id, answered: !!String(m.redo || "").trim() };
+  }));
   var html = '<div class="card"><h2>错题库</h2><p class="muted">共 ' + list.length + ' 道错题，其中 ' + list.filter(function (m) { return !m.mastered; }).length + ' 道未掌握。错题每周检错一次，连续 2 周，之后隔一个月再检错一次；检错时再答错则重新开始两周周期。</p></div>';
   if (!list.length) html += '<div class="card"><p class="muted">错题库还是空的。做练习时点“加入错题库”就能把错题记进来。</p></div>';
   list.forEach(function (m) {
-    html += '<div class="card" id="mistake-' + m.id + '"><p>' + (m.ch ? '<span class="badge ch">第' + m.ch + '章</span>' : '') + esc(m.q) + ' <span class="muted">' + esc(m.createdAt) + '</span></p>'
+    html += '<div class="card exam-q" id="mistake-' + m.id + '"><p>' + (m.ch ? '<span class="badge ch">第' + m.ch + '章</span>' : '') + esc(m.q) + ' <span class="muted">' + esc(m.createdAt) + '</span></p>'
       + '<div class="mistake-top"><b>我的错答：</b><textarea id="my-' + m.id + '" oninput="updateMistakeField(\'' + m.id + '\',\'myAnswer\',this.value,false)" onchange="updateMistakeField(\'' + m.id + '\',\'myAnswer\',this.value,true)" placeholder="写下你当时错的答案/做法">' + esc(m.myAnswer || "") + '</textarea>'
       + '<p><b>错因（可多选）：</b></p><div class="row">'
       + REASONS.map(function (r) { return '<button class="btn small reason-btn' + (m.reasons.indexOf(r) !== -1 ? ' on' : '') + '" onclick="toggleReason(\'' + m.id + '\',\'' + r + '\')">' + r + '</button>'; }).join("")
@@ -720,9 +749,10 @@ function renderMistakes() {
       + '<div class="row"><button class="btn small ' + (m.mastered ? 'on' : 'ghost') + '" onclick="toggleMastered(\'' + m.id + '\')">' + (m.mastered ? '✓ 已掌握' : '标为已掌握') + '</button>'
       + '<button class="btn small danger" onclick="deleteMistake(\'' + m.id + '\')">删除</button></div></div>';
   });
-  document.getElementById("main").innerHTML = html; renderMath();
+  html += '<div class="exam-nav-spacer"></div>' + jumpNavBarHTML();
+  document.getElementById("main").innerHTML = html; renderMath(); jumpNavRefresh();
 }
-function updateMistakeField(id, field, val, sync) { var list = getMistakes(); var target = null; list.forEach(function (m) { if (m.id === id) { m[field] = val; target = m; } }); storeSet("la-mistakes", list); if (sync !== false && target && target.dbId != null && (field === "myAnswer" || field === "note")) updateMistakeInDB(target); /* 边写边存本地（sync=false），失焦才 PUT 数据库，免得每个字都发请求；留白重做只存本地 */ }
+function updateMistakeField(id, field, val, sync) { if (field === "redo") jumpNavAnswered("mistake:" + id, val); var list = getMistakes(); var target = null; list.forEach(function (m) { if (m.id === id) { m[field] = val; target = m; } }); storeSet("la-mistakes", list); if (sync !== false && target && target.dbId != null && (field === "myAnswer" || field === "note")) updateMistakeInDB(target); /* 边写边存本地（sync=false），失焦才 PUT 数据库，免得每个字都发请求；留白重做只存本地 */ }
 function toggleReason(id, r) { var list = getMistakes(); var target = null; list.forEach(function (m) { if (m.id === id) { target = m; var i = m.reasons.indexOf(r); if (i === -1) m.reasons.push(r); else m.reasons.splice(i, 1); } }); storeSet("la-mistakes", list); if (target && target.dbId != null) updateMistakeInDB(target); renderMistakes(); }
 function toggleMastered(id) { var list = getMistakes(); list.forEach(function (m) { if (m.id === id) m.mastered = !m.mastered; }); storeSet("la-mistakes", list); renderMistakes(); updateMistakeCount(); }
 function deleteMistake(id) { if (typeof confirm === "function" && !confirm("确定删除这道错题吗？删了就找不回来了。")) return; var list = getMistakes(); var target = null; list.forEach(function (m) { if (m.id === id) target = m; }); storeSet("la-mistakes", list.filter(function (m) { return m.id !== id; })); if (target && target.dbId != null) deleteMistakeFromDB(target.dbId); renderMistakes(); updateMistakeCount(); }
@@ -790,6 +820,129 @@ function renderProgress() {
       + '<p>章节测试：' + (qr.length ? '考过 ' + qr.length + ' 次，最高分 ' + qb + ' 分' : '还没考过') + '</p></div>';
   });
   document.getElementById("main").innerHTML = html; renderMath();
+}
+
+/* ============ 通用跳题导航（练习列表/章节知识点/错题库共用） ============ */
+// 她说所有答题场景都要能跳题：上一题不会先答下一题。吸底条：上一题/下一题 + 题号条，
+// 已答（答题区有内容或已自评）填色、未答空心、当前题突出；跳过不判分、不进错题库，只移动位置。
+// 练习列表分页渲染时，跳到还没渲染的题会自动加载更多再跳。
+var jumpNavState = null; /* {kind,sig,total,current,keys,anchors,answered,navUntil} */
+function jumpAnsweredOf(key, answers, attempts) {
+  if (answers && String(answers[key] || "").trim()) return true;
+  if (attempts && attemptOk(attempts[key]) !== null) return true; /* 自评过也算已答 */
+  return false;
+}
+function jumpNavSetup(kind, sig, items) {
+  /* items: [{key, anchor, answered}]，顺序即页面顺序 */
+  var keep = 0;
+  if (jumpNavState && jumpNavState.kind === kind && (jumpNavState.sig === sig || kind === "mistakes")) keep = jumpNavState.current; /* 错题库删/加一条重渲染时当前题位置尽量不跳回第 1 题 */
+  else {
+    var saved = getUiState().jumpPos;
+    if (saved && saved.sig === sig && typeof saved.current === "number") keep = saved.current; /* 退出回来落回上次跳到的题 */
+  }
+  jumpNavState = {
+    kind: kind, sig: sig, total: items.length,
+    current: Math.max(0, Math.min(items.length - 1, keep)),
+    keys: items.map(function (x) { return x.key; }),
+    anchors: items.map(function (x) { return x.anchor; }),
+    answered: items.map(function (x) { return !!x.answered; }),
+    navUntil: 0
+  };
+  return jumpNavState;
+}
+function jumpNavNumClass(i) {
+  var s = jumpNavState, cls = "exam-nav-num";
+  if (!s) return cls;
+  if (s.answered[i]) cls += " answered";
+  if (i === s.current) cls += " current";
+  return cls;
+}
+function jumpNavPosText() {
+  var s = jumpNavState;
+  if (!s || !s.total) return "";
+  return "第 " + (s.current + 1) + " / " + s.total + " 题 · " + (s.answered[s.current] ? "已答" : "未答");
+}
+function jumpNavBarHTML() {
+  var s = jumpNavState;
+  if (!s || s.total < 2) return ""; /* 只有一道题（如每日一题）不挂导航，没题可跳 */
+  var html = '<div class="exam-nav" id="jumpNav" aria-label="题目导航">'
+    + '<button class="btn ghost exam-nav-prev" id="jumpNavPrev" onclick="jumpNavStep(-1)"' + (s.current <= 0 ? ' disabled' : '') + '>上一题</button>'
+    + '<div class="exam-nav-nums" id="jumpNavNums">';
+  for (var i = 0; i < s.total; i++) {
+    html += '<button class="' + jumpNavNumClass(i) + '" id="jumpNavNum-' + i + '" onclick="jumpNavGo(' + i + ')" aria-label="跳到第 ' + (i + 1) + ' 题">' + (i + 1) + '</button>';
+  }
+  html += '</div><span class="jump-nav-pos" id="jumpNavPos">' + jumpNavPosText() + '</span>'
+    + '<button class="btn exam-nav-next" id="jumpNavNext" onclick="jumpNavStep(1)"' + (s.current >= s.total - 1 ? ' disabled' : '') + '>下一题</button></div>';
+  return html;
+}
+function jumpNavRefresh(prevCurrent, changed) {
+  var s = jumpNavState;
+  if (!s) return;
+  var touch = {};
+  if (typeof prevCurrent === "number") touch[prevCurrent] = true;
+  if (typeof changed === "number") touch[changed] = true;
+  touch[s.current] = true;
+  Object.keys(touch).forEach(function (k) {
+    var i = +k;
+    var num = document.getElementById("jumpNavNum-" + i);
+    if (num) num.className = jumpNavNumClass(i);
+    var card = document.getElementById(s.anchors[i]);
+    if (card && card.classList) card.classList.toggle("current", i === s.current);
+  });
+  var prev = document.getElementById("jumpNavPrev"), next = document.getElementById("jumpNavNext"), pos = document.getElementById("jumpNavPos");
+  if (prev) prev.disabled = s.current <= 0;
+  if (next) next.disabled = s.current >= s.total - 1;
+  if (pos) pos.textContent = jumpNavPosText();
+}
+function jumpNavGo(i) {
+  var s = jumpNavState;
+  if (!s || !s.total) return;
+  var target = Math.max(0, Math.min(s.total - 1, i | 0));
+  if (s.kind === "practice") {
+    while (practiceShown <= target && practiceShown < practiceCache.length) loadMorePractice(); /* 还没渲染到的题先加载出来再跳 */
+  }
+  var prevCurrent = s.current;
+  s.current = target;
+  s.navUntil = Date.now() + 700; /* 平滑滚动途中先别让滚动同步把当前题改回去 */
+  saveUiState({ jumpPos: { sig: s.sig, current: s.current } });
+  jumpNavRefresh(prevCurrent);
+  var card = document.getElementById(s.anchors[s.current]);
+  if (card && typeof card.scrollIntoView === "function") {
+    try { card.scrollIntoView({ behavior: "smooth", block: "start" }); } catch (e) { card.scrollIntoView(); }
+  }
+  var strip = document.getElementById("jumpNavNums"), num = document.getElementById("jumpNavNum-" + s.current);
+  if (strip && num && typeof num.offsetLeft === "number" && typeof strip.clientWidth === "number") {
+    strip.scrollLeft = Math.max(0, num.offsetLeft - strip.clientWidth / 2 + 22);
+  }
+}
+function jumpNavStep(d) { if (jumpNavState) jumpNavGo(jumpNavState.current + d); }
+function jumpNavAnswered(key, val, force) { /* 答题区输入/自评时更新题号已答颜色，不重渲染、不判分 */
+  var s = jumpNavState;
+  if (!s) return;
+  var i = s.keys.indexOf(key);
+  if (i < 0) return;
+  var now = force === true ? true : (!!String(val || "").trim() || attemptOk(getAttempts()[key]) !== null); /* 自评过的题清空答题区也仍算已答 */
+  if (s.answered[i] === now) { if (i === s.current) jumpNavRefresh(); return; }
+  s.answered[i] = now;
+  jumpNavRefresh(null, i);
+}
+function jumpNavSyncFromScroll() { /* 手动滚动后，以滚到吸顶栏下方的最后一道已渲染题为当前题 */
+  var s = jumpNavState;
+  if (!s || Date.now() < s.navUntil) return;
+  var best = s.current;
+  var limit = s.kind === "practice" ? Math.min(s.total, practiceShown) : s.total; /* 练习只查已渲染的题，滚动不卡 */
+  for (var i = 0; i < limit; i++) {
+    var card = document.getElementById(s.anchors[i]);
+    if (card && typeof card.getBoundingClientRect === "function" && card.getBoundingClientRect().top <= 120) best = i;
+  }
+  if (best !== s.current) { var prevCurrent = s.current; s.current = best; saveUiState({ jumpPos: { sig: s.sig, current: s.current } }); jumpNavRefresh(prevCurrent); }
+}
+var _jumpNavScrollQueued = false;
+function jumpNavOnScroll() {
+  if (!jumpNavState || _jumpNavScrollQueued) return;
+  _jumpNavScrollQueued = true;
+  var run = function () { _jumpNavScrollQueued = false; jumpNavSyncFromScroll(); };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(run); else run();
 }
 /* ============ 测试题目导航（章节测试/全书测试共用） ============ */
 // 吸底导航条：上一题/下一题 + 题号条。已答（答题区有内容）填色、未答空心、当前题号和题卡突出；
@@ -1275,7 +1428,10 @@ function renderTodayReviewLA() {
 }
 function goToMistake(id) {
   showTab("mistakes");
-  var jump = function () { var el = document.getElementById("mistake-" + id); if (el) { el.scrollIntoView(); el.classList.add("flash"); setTimeout(function () { el.classList.remove("flash"); }, 1500); } };
+  var jump = function () {
+    if (jumpNavState && jumpNavState.kind === "mistakes") { var idx = jumpNavState.keys.indexOf("mistake:" + id); if (idx >= 0) jumpNavGo(idx); }
+    var el = document.getElementById("mistake-" + id); if (el) { if (!jumpNavState) el.scrollIntoView(); el.classList.add("flash"); setTimeout(function () { el.classList.remove("flash"); }, 1500); }
+  };
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(function () { requestAnimationFrame(function () { requestAnimationFrame(jump); }); });
   else jump();
 }
@@ -1289,7 +1445,7 @@ function dashMarkMastered(id) {
 /* ============ 启动 ============ */
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("beforeunload", function () { saveScrollPos(); if (quizState) quizSaveProgress(); if (fullState) fullSaveProgress(); });
-  window.addEventListener("scroll", examNavOnScroll, { passive: true }); /* 手动滚动后同步当前题，上一题/下一题对得上 */
+  window.addEventListener("scroll", function () { examNavOnScroll(); jumpNavOnScroll(); }, { passive: true }); /* 手动滚动后同步当前题，上一题/下一题对得上 */
 }
 showTab("home");
 syncMistakesFromDB(); /* 开着后端时把数据库里的错题合并进来；没开也无影响 */
