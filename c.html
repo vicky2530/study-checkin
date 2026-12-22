@@ -109,6 +109,27 @@
   textarea.reading-input { min-height: 82px; font-family: Consolas, "Courier New", monospace; font-size: 14px; line-height: 1.5; }
   .exam-result-item summary { cursor: pointer; font-weight: bold; }
   .exam-result-item details > div { margin-top: 10px; }
+  /* 考试题目导航：吸底条 + 题号条，不会做先跳下一题，回头按题号补 */
+  .exam-question { scroll-margin-top: 68px; }
+  .exam-question.current { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-light); }
+  .exam-nav { position: sticky; bottom: 12px; z-index: 20; display: flex; align-items: stretch; gap: 10px;
+    background: rgba(255,255,255,0.97); border: 1px solid var(--border); border-radius: 12px;
+    padding: 10px; margin: 14px 0 24px; box-shadow: 0 6px 20px rgba(46,50,69,0.16); }
+  .exam-nav-btn { flex: 0 0 auto; min-height: 44px; min-width: 96px; padding: 8px 14px; border-radius: 8px;
+    border: 1px solid var(--primary); background: var(--primary); color: #fff; font-size: 15px; cursor: pointer; }
+  .exam-nav-btn:hover:not(:disabled) { background: var(--primary-dark); }
+  .exam-nav-btn:disabled { opacity: 0.4; cursor: default; }
+  .exam-nav-numbers { flex: 1; display: flex; gap: 6px; overflow-x: auto; align-items: center; padding: 2px; }
+  .exam-nav-num { flex: 0 0 auto; width: 44px; height: 44px; border-radius: 10px; border: 1.5px solid var(--border);
+    background: #fff; color: var(--muted); font-size: 15px; cursor: pointer; }
+  .exam-nav-num.answered { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: bold; }
+  .exam-nav-num.right { background: var(--green); border-color: var(--green); color: #fff; font-weight: bold; }
+  .exam-nav-num.wrong { background: #fbe7e7; border-color: var(--red); color: var(--red); font-weight: bold; }
+  .exam-nav-num.current { box-shadow: 0 0 0 3px var(--accent); border-color: var(--accent); font-weight: bold; }
+  @media (max-width: 600px) {
+    .exam-nav { gap: 6px; padding: 8px; bottom: 8px; }
+    .exam-nav-btn { min-width: 76px; padding: 8px 8px; font-size: 14px; }
+  }
   @media (max-width: 600px) {
     main { padding-left: 12px; padding-right: 12px; }
     header h1 { font-size: 19px; }
@@ -303,6 +324,7 @@ function findTopic(topicId) {
 }
 function switchTab(tab) {
   /* 考试中途点页签 = 退出考试；考试进度已保存，可断点续做 */
+  examNavMode = null;
   if (examState) { captureExamAnswers(); saveExamProgress(); stopExamTimers(); examState = null; }
   if (typeof theoryState !== "undefined" && theoryState) saveTheorySession();
   saveAllVisibleCodeDrafts();
@@ -1401,6 +1423,7 @@ function saveExamProgress() {
     judgments: examState.judgments || {},
     judgeFeedback: examState.judgeFeedback || {},
     scrollY: (typeof window !== "undefined" && window.scrollY != null) ? window.scrollY : (examState.scrollY || 0),
+    currentQuestionIndex: examState.currentQuestionIndex || 0,
     answeredCount: examAnsweredCount(examState),
     startedAt: examState.startedAt,
     remainingMs: remain,
@@ -1426,6 +1449,8 @@ function fmtTime(sec) {
 /* ---- 考试运行时状态 ---- */
 var examState = null;
 var lastExamResult = null;
+var examNavMode = null; /* "exam" 考试中 / "result" 成绩页 / null 其他页面 */
+var examNavJumpLockUntil = 0; /* 程序平滑滚动期间不让滚动同步改当前题 */
 function ensureExamAnswerState(st) {
   if (!st.answers) st.answers = {};
   if (!st.readingAnswers) st.readingAnswers = {};
@@ -1434,6 +1459,10 @@ function ensureExamAnswerState(st) {
   if (!st.judgeFeedback) st.judgeFeedback = {};
   if (!st.config) st.config = paperConfig(st.kind);
   if (!st.minutes) st.minutes = st.config.minutes;
+  if (st.currentQuestionIndex == null || st.currentQuestionIndex < 0) st.currentQuestionIndex = 0;
+  if (st.questions && st.currentQuestionIndex >= st.questions.length) {
+    st.currentQuestionIndex = Math.max(0, st.questions.length - 1);
+  }
   return st;
 }
 function isCodeAnswered(code) {
@@ -1472,6 +1501,7 @@ function updateExamProgress() {
   if (!examState) return;
   var el = document.getElementById("exam-progress");
   if (el) el.textContent = examAnsweredCount(examState) + " / " + examState.questions.length;
+  updateExamNav("exam");
 }
 function stopExamTimers() {
   if (!examState) return;
@@ -1480,6 +1510,7 @@ function stopExamTimers() {
   examState.timerId = null; examState.saveTimerId = null;
 }
 function showExamView(html) {
+  examNavMode = null;
   stopExamTimers();
   ["map", "bank", "errors", "prompt", "cheat", "ai"].forEach(function (t) {
     document.getElementById("tab-" + t).classList.remove("active");
@@ -1498,6 +1529,106 @@ function backToBank(section) {
   if (examState) { captureExamAnswers(); saveExamProgress(); }
   stopExamTimers(); examState = null; bankSection = section || "code"; switchTab("bank");
 }
+
+/* ---- 考试题目导航：上一题/下一题 + 题号条（不会先跳过，回头按题号补） ---- */
+function examNavContext(mode) {
+  if (mode === "result") {
+    if (!lastExamResult) return null;
+    if (lastExamResult.currentQuestionIndex == null) lastExamResult.currentQuestionIndex = 0;
+    return { questions: lastExamResult.questions, current: lastExamResult.currentQuestionIndex, mode: "result" };
+  }
+  if (!examState) return null;
+  ensureExamAnswerState(examState);
+  return { questions: examState.questions, current: examState.currentQuestionIndex || 0, mode: "exam" };
+}
+function examNavNumClass(mode, q, i, current) {
+  var cls = "exam-nav-num";
+  if (mode === "result") {
+    var r = ((lastExamResult && lastExamResult.results) || {})[q.id];
+    cls += r && r.ok ? " right" : " wrong";
+  } else if (examState && examQuestionAnswered(examState, q)) {
+    cls += " answered";
+  }
+  if (i === current) cls += " current";
+  return cls;
+}
+function examNavHtml(mode) {
+  var ctx = examNavContext(mode);
+  if (!ctx || !ctx.questions.length) return "";
+  var html = '<div class="exam-nav" id="exam-nav">'
+    + '<button class="exam-nav-btn" id="exam-nav-prev" onclick="examNavStep(-1, \'' + mode + '\')"'
+    + (ctx.current <= 0 ? " disabled" : "") + '>← 上一题</button>'
+    + '<div class="exam-nav-numbers">';
+  ctx.questions.forEach(function (q, i) {
+    var stateText = mode === "result"
+      ? ((((lastExamResult && lastExamResult.results) || {})[q.id] || {}).ok ? "做对了" : "做错了")
+      : (examState && examQuestionAnswered(examState, q) ? "已答" : "未答");
+    html += '<button class="' + examNavNumClass(mode, q, i, ctx.current) + '" id="exam-nav-num-' + i
+      + '" title="第 ' + (i + 1) + ' 题（' + stateText + '）" aria-label="跳到第 ' + (i + 1) + ' 题，' + stateText
+      + '" onclick="examNavGo(' + i + ', \'' + mode + '\')">' + (i + 1) + "</button>";
+  });
+  html += '</div><button class="exam-nav-btn" id="exam-nav-next" onclick="examNavStep(1, \'' + mode + '\')"'
+    + (ctx.current >= ctx.questions.length - 1 ? " disabled" : "") + '>下一题 →</button></div>';
+  return html;
+}
+function updateExamNav(mode) {
+  var ctx = examNavContext(mode);
+  if (!ctx) return;
+  var prev = document.getElementById("exam-nav-prev");
+  if (prev) prev.disabled = ctx.current <= 0;
+  var next = document.getElementById("exam-nav-next");
+  if (next) next.disabled = ctx.current >= ctx.questions.length - 1;
+  ctx.questions.forEach(function (q, i) {
+    var num = document.getElementById("exam-nav-num-" + i);
+    if (num) num.className = examNavNumClass(mode, q, i, ctx.current);
+    var card = document.getElementById("exam-question-" + i);
+    if (card && card.classList) {
+      if (i === ctx.current) card.classList.add("current"); else card.classList.remove("current");
+    }
+  });
+}
+function setExamNavCurrent(mode, i) {
+  var ctx = examNavContext(mode);
+  if (!ctx || !ctx.questions.length) return 0;
+  i = Math.max(0, Math.min(ctx.questions.length - 1, i));
+  if (mode === "result") lastExamResult.currentQuestionIndex = i;
+  else examState.currentQuestionIndex = i;
+  updateExamNav(mode);
+  return i;
+}
+function examNavGo(i, mode) {
+  mode = mode || examNavMode || "exam";
+  var ctx = examNavContext(mode);
+  if (!ctx) return;
+  i = setExamNavCurrent(mode, i);
+  examNavJumpLockUntil = Date.now() + 800;
+  var card = document.getElementById("exam-question-" + i);
+  if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (mode === "exam") saveExamProgress();
+}
+function examNavStep(delta, mode) {
+  mode = mode || examNavMode || "exam";
+  var ctx = examNavContext(mode);
+  if (!ctx) return;
+  examNavGo(ctx.current + delta, mode);
+}
+/* 手动滚动时同步当前题：视口顶部（吸顶页签下方）最近的一道题为准 */
+function syncExamNavFromScroll() {
+  if (!examNavMode || Date.now() < examNavJumpLockUntil) return;
+  var ctx = examNavContext(examNavMode);
+  if (!ctx) return;
+  var view = document.getElementById("view-exam");
+  if (!view || (view.style && view.style.display === "none")) return;
+  var current = 0;
+  for (var i = 0; i < ctx.questions.length; i++) {
+    var card = document.getElementById("exam-question-" + i);
+    if (!card || !card.getBoundingClientRect) return;
+    if (card.getBoundingClientRect().top <= 90) current = i;
+    else break;
+  }
+  if (current !== ctx.current) setExamNavCurrent(examNavMode, current);
+}
+
 function examTitle(st) {
   return st.kind === "module"
     ? "C语言模块测试 · " + DATA.modules[st.module - 1].title
@@ -1527,7 +1658,8 @@ function examQuestionHtml(q, i) {
   ensureExamAnswerState(examState);
   var cfg = examState.config;
   var points = q.section === "reading" ? cfg.readingPoints : (q.section === "code" ? cfg.codePoints : cfg.choicePoints);
-  var html = '<div class="card" style="background:#fafbff">';
+  var html = '<div class="card exam-question' + (i === (examState.currentQuestionIndex || 0) ? " current" : "")
+    + '" id="exam-question-' + i + '" style="background:#fafbff">';
   html += '<p><b>' + (i + 1) + '.</b> <span class="badge topic">' + esc(q.topicTitle) + '</span>'
     + '<span class="muted">（' + points + ' 分）</span></p>';
   if (q.section === "choice") {
@@ -1678,7 +1810,9 @@ function renderExamPaper() {
       + '<button class="btn danger" onclick="abandonModuleTest()">放弃本次测试</button>';
   }
   html += "</div>";
+  html += examNavHtml("exam");
   showExamView(html);
+  examNavMode = "exam";
   examState.domRendered = true;
   /* 续考回来落回上次看到的位置，不用从头往下找 */
   if (examState.scrollY && window.scrollTo) window.scrollTo(0, examState.scrollY);
@@ -1713,6 +1847,7 @@ function makeExamState(kind, idNum, questions, saved, deadline, startedAt, confi
     judgments: (saved && saved.judgments) || {},
     judgeFeedback: (saved && saved.judgeFeedback) || {},
     scrollY: (saved && saved.scrollY) || 0,
+    currentQuestionIndex: (saved && saved.currentQuestionIndex) || 0,
     config: config || paperConfig(kind),
     startedAt: startedAt, deadline: deadline,
     timerId: null, saveTimerId: null, submitting: false, domRendered: false
@@ -1977,10 +2112,12 @@ async function submitExam(auto) {
   }
   lastExamResult = {
     questions: st.questions, judgments: st.judgments, results: results,
-    answers: st.answers, readingAnswers: st.readingAnswers, codes: st.codes, config: st.config
+    answers: st.answers, readingAnswers: st.readingAnswers, codes: st.codes, config: st.config,
+    currentQuestionIndex: 0
   };
   examState = null;
   showExamView(examResultHtml(st, res, auto, timeUsedSec));
+  examNavMode = "result";
 }
 function examResultHtml(st, res, auto, timeUsedSec) {
   var cfg = st.config;
@@ -2010,7 +2147,8 @@ function examResultHtml(st, res, auto, timeUsedSec) {
     var result = (st.results || {})[q.id] || {};
     var ok = !!result.ok;
     var points = q.section === "reading" ? cfg.readingPoints : (q.section === "code" ? cfg.codePoints : cfg.choicePoints);
-    html += '<div class="card exam-result-item"><details><summary>' + (i + 1) + ". "
+    html += '<div class="card exam-result-item exam-question' + (i === 0 ? " current" : "")
+      + '" id="exam-question-' + i + '"><details><summary>' + (i + 1) + ". "
       + (ok ? '<span class="done-mark">✓ 做对了</span>' : '<span style="color:var(--red)">✗ 做错了</span>')
       + "（" + (ok ? points : 0) + " / " + points + " 分） "
       + '<span class="badge topic">' + esc(q.topicTitle) + "</span></summary><div>";
@@ -2055,6 +2193,7 @@ function examResultHtml(st, res, auto, timeUsedSec) {
     }
     html += "</div></details></div>";
   });
+  html += examNavHtml("result");
   return html;
 }
 /* 结果页手动记错题的兜底入口（正常交卷已自动进库） */
@@ -2433,6 +2572,7 @@ function saveAllDraftsOnExit() {
 if (typeof window !== "undefined" && window.addEventListener) {
   window.addEventListener("beforeunload", saveAllDraftsOnExit);
   window.addEventListener("pagehide", saveAllDraftsOnExit);
+  window.addEventListener("scroll", syncExamNavFromScroll, { passive: true });
 }
 if (typeof document !== "undefined" && document.addEventListener) {
   document.addEventListener("visibilitychange", function () {
