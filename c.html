@@ -91,6 +91,14 @@
   .ai-qa .a { white-space: pre-wrap; word-break: break-word; margin-top: 4px; }
   details summary { cursor: pointer; color: var(--primary); font-size: 14px; }
   .theory-q { white-space: pre-wrap; word-break: break-word; font-size: 15px; }
+  /* 理论题导航：没答也能点下一题跳过，回头点题号补 */
+  .theory-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
+  .theory-nav .btn { min-height: 44px; min-width: 120px; padding: 10px 20px; font-size: 15px; margin: 0; }
+  .theory-nav-numbers { flex: 1; display: flex; gap: 6px; overflow-x: auto; align-items: center; padding: 2px; }
+  .theory-nav-num { flex: 0 0 auto; width: 44px; height: 44px; border-radius: 10px; border: 1.5px solid var(--border);
+    background: #fff; color: var(--muted); font-size: 15px; cursor: pointer; }
+  .theory-nav-num.answered { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: bold; }
+  .theory-nav-num.current { box-shadow: 0 0 0 3px var(--accent); border-color: var(--accent); font-weight: bold; }
   .opt-btn { display: block; width: 100%; text-align: left; white-space: pre-wrap; word-break: break-word; padding: 12px 14px; margin: 8px 0; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: var(--text); font-size: 14px; line-height: 1.6; cursor: pointer; }
   .opt-btn:hover:not(:disabled) { border-color: var(--primary); background: var(--primary-light); }
   .opt-btn:disabled { cursor: default; opacity: 0.75; }
@@ -111,6 +119,8 @@
   .exam-result-item details > div { margin-top: 10px; }
   /* 考试题目导航：吸底条 + 题号条，不会做先跳下一题，回头按题号补 */
   .exam-question { scroll-margin-top: 68px; }
+  .bank-question { scroll-margin-top: 68px; }
+  .bank-question.current { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-light); }
   .exam-question.current { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-light); }
   .exam-nav { position: sticky; bottom: 12px; z-index: 20; display: flex; align-items: stretch; gap: 10px;
     background: rgba(255,255,255,0.97); border: 1px solid var(--border); border-radius: 12px;
@@ -198,7 +208,7 @@ function clearCodeDraft(pid) {
   saveJsonKey(CODE_DRAFT_KEY, drafts);
 }
 /* 代码框输入即存（不防抖、不等失焦）：切页签/刷新/关页面都不丢 */
-function saveCodeDraftInput(pid, value) { patchCodeDraft(pid, { code: value }); }
+function saveCodeDraftInput(pid, value) { patchCodeDraft(pid, { code: value }); if (typeof updateBankNav === "function") updateBankNav(); }
 function loadTheoryDrafts() { return loadJsonKey(THEORY_DRAFT_KEY, {}); }
 function saveUiState(tab) {
   var prev = loadJsonKey(UI_STATE_KEY, {});
@@ -454,6 +464,8 @@ function goToDaily(pid) {
   bankFilter.level = "all";
   bankFilter.keyword = "";
   switchTab("bank");
+  var navIdx = (typeof bankNavIds !== "undefined") ? bankNavIds.indexOf(pid) : -1;
+  if (navIdx !== -1) { jumpBankQuestion(navIdx); return; }
   var ta = document.getElementById("ans-" + pid);
   if (ta) ta.scrollIntoView({ behavior: "smooth", block: "center" });
 }
@@ -461,6 +473,8 @@ function goToDaily(pid) {
 /* ---------- 练习题库：理论题 / 编程题 / 全模块考试 三个子页签 ---------- */
 var bankFilter = { topic: "all", level: "all", keyword: "" };
 var bankSection = "code"; /* 默认编程题；本次打开页面期间记住上次选的子页签 */
+var bankNavIds = [];    /* 编程题列表当前筛选下可见题 id（按显示顺序），供上一题/下一题跳转 */
+var bankNavCurrent = 0; /* 当前题在 bankNavIds 里的下标 */
 function bankSubnavHtml() {
   var items = [["theory", "理论题"], ["code", "编程题"], ["full", "全模块考试"]];
   var html = '<div class="bank-subnav">';
@@ -511,6 +525,8 @@ function renderBankList() {
   var codeDrafts = loadCodeDrafts();
   var html = "";
   var shown = 0;
+  var prevCurrentPid = bankNavIds[bankNavCurrent];
+  bankNavIds = [];
   DATA.modules.forEach(function (m) {
     m.topics.forEach(function (t) {
       if (bankFilter.topic !== "all" && bankFilter.topic !== t.id) return;
@@ -535,8 +551,11 @@ function renderBankList() {
       html += "<h3>经典例题：" + esc(t.example.title) + "</h3><pre>" + esc(t.example.code) + "</pre><p>" + esc(t.example.analysis) + "</p></div>";
       list.forEach(function (p) {
         shown++;
+        var navIdx = bankNavIds.length;
+        bankNavIds.push(p.id);
         var done = progress[p.id] === "correct";
-        html += '<div class="card" style="background:#fafbff"><div><b>' + esc(p.title) + "</b> " + levelBadge(p.level) + '<span class="badge src">' + esc(p.source) + "</span>" + (done ? ' <span class="done-mark">✓ 已做对</span>' : "") + "</div>";
+        html += '<div class="card bank-question' + (navIdx === bankNavCurrent ? " current" : "") + '" id="bank-question-' + navIdx
+          + '" style="background:#fafbff" onclick="setBankNavCurrent(' + navIdx + ')"><div><b>第 ' + shown + " 题 · " + esc(p.title) + "</b> " + levelBadge(p.level) + '<span class="badge src">' + esc(p.source) + "</span>" + (done ? ' <span class="done-mark">✓ 已做对</span>' : "") + "</div>";
         html += "<p><b>题面：</b>" + esc(p.statement) + "</p>";
         html += '<p class="muted">输入说明：' + esc(p.input) + "<br>输出说明：" + esc(p.output) + "</p>";
         html += "<p><b>输入/输出示例：</b></p><pre class=\"light\">示例输入：" + esc(p.sampleIn) + "\n示例输出：" + esc(p.sampleOut) + "</pre>";
@@ -557,9 +576,76 @@ function renderBankList() {
     });
   });
   if (!shown) html = '<div class="card"><p class="muted">没有符合条件的题目，换个筛选试试。</p></div>';
+  else {
+    /* 重渲染（筛选/标做对等）后当前题尽量还停在原来那道 */
+    var keepIdx = prevCurrentPid ? bankNavIds.indexOf(prevCurrentPid) : -1;
+    bankNavCurrent = keepIdx !== -1 ? keepIdx : Math.min(bankNavCurrent, bankNavIds.length - 1);
+    if (bankNavCurrent < 0) bankNavCurrent = 0;
+    html += bankNavHtml(progress, codeDrafts);
+  }
   var listEl = document.getElementById("bank-list");
   if (listEl) listEl.innerHTML = html;
 }
+/* 编程题列表导航：吸底上一题/下一题 + 题号条，不会先跳过，回头按题号补（同考试导航） */
+function bankQuestionAnswered(pid, progress, drafts) {
+  if ((progress || loadProgress())[pid] === "correct") return true;
+  var d = (drafts || loadCodeDrafts())[pid];
+  return !!(d && ((d.code && d.code !== CODE_SKELETON) || d.judgeStatus));
+}
+function bankNavNumClass(i, progress, drafts) {
+  var cls = "exam-nav-num";
+  var pid = bankNavIds[i];
+  if ((progress || loadProgress())[pid] === "correct") cls += " right";
+  else if (bankQuestionAnswered(pid, progress, drafts)) cls += " answered";
+  if (i === bankNavCurrent) cls += " current";
+  return cls;
+}
+function bankNavHtml(progress, drafts) {
+  if (!bankNavIds.length) return "";
+  var html = '<div class="exam-nav" id="bank-nav">'
+    + '<button class="exam-nav-btn" id="bank-nav-prev" onclick="bankNavStep(-1)"'
+    + (bankNavCurrent <= 0 ? " disabled" : "") + '>← 上一题</button>'
+    + '<div class="exam-nav-numbers">';
+  bankNavIds.forEach(function (pid, i) {
+    var done = (progress || {})[pid] === "correct";
+    var stateText = done ? "已做对" : (bankQuestionAnswered(pid, progress, drafts) ? "已写代码" : "未答");
+    html += '<button class="' + bankNavNumClass(i, progress, drafts) + '" id="bank-nav-num-' + i
+      + '" title="第 ' + (i + 1) + ' 题（' + stateText + '）" aria-label="跳到第 ' + (i + 1) + ' 题，' + stateText
+      + '" onclick="jumpBankQuestion(' + i + ')">' + (i + 1) + "</button>";
+  });
+  html += '</div><button class="exam-nav-btn" id="bank-nav-next" onclick="bankNavStep(1)"'
+    + (bankNavCurrent >= bankNavIds.length - 1 ? " disabled" : "") + '>下一题 →</button></div>';
+  return html;
+}
+function updateBankNav() {
+  if (typeof bankNavIds === "undefined" || !bankNavIds.length) return;
+  var prev = document.getElementById("bank-nav-prev");
+  if (prev) prev.disabled = bankNavCurrent <= 0;
+  var next = document.getElementById("bank-nav-next");
+  if (next) next.disabled = bankNavCurrent >= bankNavIds.length - 1;
+  var progress = loadProgress(), drafts = loadCodeDrafts();
+  bankNavIds.forEach(function (pid, i) {
+    var num = document.getElementById("bank-nav-num-" + i);
+    if (num) num.className = bankNavNumClass(i, progress, drafts);
+    var card = document.getElementById("bank-question-" + i);
+    if (card && card.classList) {
+      if (i === bankNavCurrent) card.classList.add("current"); else card.classList.remove("current");
+    }
+  });
+}
+function setBankNavCurrent(i) {
+  if (!bankNavIds.length) return 0;
+  bankNavCurrent = Math.max(0, Math.min(bankNavIds.length - 1, i));
+  updateBankNav();
+  return bankNavCurrent;
+}
+function jumpBankQuestion(i) {
+  if (!bankNavIds.length) return;
+  i = setBankNavCurrent(i);
+  var card = document.getElementById("bank-question-" + i);
+  if (card && card.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+function bankNavStep(delta) { jumpBankQuestion(bankNavCurrent + delta); }
 function toggleTopicBank(topicId) {
   var el = document.getElementById("bank-topic-" + topicId);
   if (el) el.style.display = el.style.display === "none" ? "" : "none";
@@ -2457,8 +2543,10 @@ function renderTheoryQuestion() {
   var chosen = st.chosen[st.index];
   var answered = chosen !== -1;
   var isRight = answered && chosen === q.correct;
+  var answeredCount = st.chosen.filter(function (c) { return c !== -1; }).length;
   var html = '<div class="card"><h2>' + esc(st.topicTitle) + '</h2>'
-    + '<p class="muted">理论题第 ' + (st.index + 1) + " / " + st.questions.length + " 题 · 点一个选项作答</p>"
+    + '<p class="muted">理论题第 ' + (st.index + 1) + " / " + st.questions.length + " 题 · 已答 " + answeredCount
+    + " 题 · 未答 " + (st.questions.length - answeredCount) + " 题 · 点一个选项作答，不会可以先点下一题跳过</p>"
     + '<button class="btn ghost small" onclick="renderTheory()">← 返回理论题列表</button></div>';
   html += '<div class="card"><p><b>第 ' + (st.index + 1) + ' 题</b> <span class="badge topic">' + esc(st.topicTitle) + '</span> <span class="badge basic">理论</span></p>'
     + '<p class="theory-q">' + esc(q.q) + "</p>";
@@ -2475,13 +2563,17 @@ function renderTheoryQuestion() {
       + (isRight ? "" : ' <span class="muted">已记入错题库</span>') + "</p>"
       + "<p>" + esc(q.s || "") + "</p></div>";
   }
-  html += '<p style="margin-top:12px"><button class="btn ghost" onclick="prevTheory()"'
-    + (st.index <= 0 ? " disabled" : "") + '>上一题</button>';
-  if (answered) {
-    html += '<button class="btn" onclick="nextTheory()">'
-      + (st.index >= st.questions.length - 1 ? "查看得分" : "下一题") + "</button>";
-  }
-  html += "</p>";
+  /* 上一题/下一题一直显示：没答当前题也能跳过，跳过不判分、不进错题库 */
+  html += '<div class="theory-nav"><button class="btn ghost" onclick="prevTheory()"'
+    + (st.index <= 0 ? " disabled" : "") + '>← 上一题</button>'
+    + '<div class="theory-nav-numbers">';
+  st.questions.forEach(function (qq, i) {
+    var ncls = "theory-nav-num" + (st.chosen[i] !== -1 ? " answered" : "") + (i === st.index ? " current" : "");
+    html += '<button class="' + ncls + '" onclick="jumpTheory(' + i + ')" title="第 ' + (i + 1) + ' 题'
+      + (st.chosen[i] !== -1 ? "（已答）" : "（未答）") + '">' + (i + 1) + "</button>";
+  });
+  html += '</div><button class="btn" onclick="nextTheory()">'
+    + (st.index >= st.questions.length - 1 ? "查看得分" : "下一题 →") + "</button></div>";
   html += "</div>";
   theoryMount().innerHTML = html;
   if (window.scrollTo) window.scrollTo(0, 0);
@@ -2526,29 +2618,61 @@ function prevTheory() {
   renderTheoryQuestion();
 }
 function nextTheory() {
-  if (!theoryState || theoryState.chosen[theoryState.index] === -1) return;
+  if (!theoryState) return;
+  /* 没答也能下一题：跳过不判分、不进错题库，草稿记下题号和已选，回来点题号补 */
   if (theoryState.index >= theoryState.questions.length - 1) { renderTheoryScore(); return; }
   theoryState.index++;
   theoryState.answeredCurrent = false;
   saveTheorySession();
   renderTheoryQuestion();
 }
+function jumpTheory(i) {
+  if (!theoryState || i < 0 || i >= theoryState.questions.length) return;
+  theoryState.index = i;
+  theoryState.answeredCurrent = false; /* 跳到已答题可重新作答，和上一题回看一致 */
+  saveTheorySession();
+  renderTheoryQuestion();
+}
+function resumeTheorySkipped() {
+  if (!theoryState) return;
+  var first = theoryState.chosen.indexOf(-1);
+  if (first === -1) { renderTheoryScore(); return; }
+  jumpTheory(first);
+}
 function renderTheoryScore() {
   if (!theoryState) return;
   var st = theoryState;
-  clearTheoryDraft(st.topicId); /* 这一组答完看得分：会话草稿清掉，再答一遍从头开始 */
-  var correctCount = 0;
-  st.questions.forEach(function (q, i) { if (st.chosen[i] === q.correct) correctCount++; });
+  var correctCount = 0, answeredCount = 0, skipped = [];
+  st.questions.forEach(function (q, i) {
+    if (st.chosen[i] === -1) skipped.push(i);
+    else { answeredCount++; if (st.chosen[i] === q.correct) correctCount++; }
+  });
+  if (skipped.length) {
+    /* 还有跳过没答的：不清草稿，记下第一道未答题，回来接着补；跳过不判分、不进错题库 */
+    st.index = skipped[0];
+    st.answeredCurrent = false;
+    saveTheorySession();
+  } else {
+    clearTheoryDraft(st.topicId); /* 全部答完看得分：会话草稿清掉，再答一遍从头开始 */
+  }
   var html = '<div class="card"><h2>' + esc(st.topicTitle) + ' · 本组得分</h2>'
-    + "<p>答对 <b>" + correctCount + " / " + st.questions.length + "</b> 道。</p>"
-    + '<button class="btn" onclick="startTheory(\'' + st.topicId + '\', true)">再答一遍</button> '
+    + "<p>答对 <b>" + correctCount + " / " + st.questions.length + "</b> 道 · 已答 " + answeredCount
+    + " 道 · 未答 " + skipped.length + " 道。</p>"
+    + (skipped.length
+      ? '<p class="muted">未答的是第 ' + skipped.map(function (i) { return i + 1; }).join("、")
+        + ' 题，跳过的不判分、没进错题库，点下面回去补答。</p>'
+        + '<button class="btn" onclick="resumeTheorySkipped()">补答未答题</button> '
+      : "")
+    + '<button class="btn' + (skipped.length ? " ghost" : "") + '" onclick="startTheory(\'' + st.topicId + '\', true)">再答一遍</button> '
     + '<button class="btn ghost" onclick="renderTheory()">返回理论题列表</button> '
     + '<button class="btn ghost" onclick="switchTab(\'errors\')">去错题库看看</button></div>';
   var wrong = [];
-  st.questions.forEach(function (q, i) { if (st.chosen[i] !== q.correct) wrong.push({ q: q, chosen: st.chosen[i] }); });
-  if (!wrong.length) {
+  st.questions.forEach(function (q, i) {
+    if (st.chosen[i] !== -1 && st.chosen[i] !== q.correct) wrong.push({ q: q, chosen: st.chosen[i] });
+  });
+  if (!wrong.length && !skipped.length) {
     html += '<div class="card"><p>这一组全对，知识点掌握得不错！</p></div>';
-  } else {
+  } else if (wrong.length) {
     html += '<div class="card"><h2>答错的题（已记入错题库）</h2>';
     wrong.forEach(function (w) {
       html += '<div class="card" style="background:#fafbff"><p class="theory-q">' + esc(w.q.q) + "</p>"
