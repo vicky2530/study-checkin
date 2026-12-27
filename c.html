@@ -755,6 +755,15 @@ var mistakeFilter = "all";
    12月22日白天/晚上做错的都准确记成 2026-12-22。
    只有从数据库合并进来、本地没有的题 date 为空，不算 12月22日，一并删。 */
 var CLEANUP_KEEP_DATE = "2026-12-22";
+/* 这轮一次性整理：她确认整理完就记下标记，整理按钮永久消失；
+   不是以后永远只留12月22日，以后做错照常自动进错题库。点取消不记标记，按钮保留。 */
+var CLEANUP_DONE_KEY = "c-mistakes-cleanup-dec22-done";
+function cleanupDone() {
+  try { return localStorage.getItem(CLEANUP_DONE_KEY) === "1"; } catch (e) { return false; }
+}
+function markCleanupDone() {
+  try { localStorage.setItem(CLEANUP_DONE_KEY, "1"); } catch (e) {}
+}
 function mistakeBatchByDate(list, keepDate) {
   var keep = [], remove = [];
   (list || []).forEach(function (m) {
@@ -769,15 +778,18 @@ function fmtMistakeDate(d) {
   return parseInt(parts[0], 10) + "年" + parseInt(parts[1], 10) + "月" + parseInt(parts[2], 10) + "日";
 }
 async function cleanupMistakesKeepDec22() {
+  if (cleanupDone()) return; /* 这轮已经整理过，按钮已消失，不再执行 */
   var list = loadMistakes();
   var batch = mistakeBatchByDate(list, CLEANUP_KEEP_DATE);
   var keepLabel = fmtMistakeDate(CLEANUP_KEEP_DATE);
   if (list.length === 0) {
-    alert("不用整理：错题库已经是空的。");
+    markCleanupDone(); renderMistakes();
+    alert("不用整理：错题库已经是空的。整理按钮不再显示，以后做错照常进错题库。");
     return;
   }
   if (batch.remove.length === 0) {
-    alert("不用整理：现在共 " + list.length + " 道，全部都是 " + keepLabel + " 做错的，没有其他日期的题要删。");
+    markCleanupDone(); renderMistakes();
+    alert("不用整理：现在共 " + list.length + " 道，全部都是 " + keepLabel + " 做错的，没有其他日期的题要删。整理按钮不再显示，以后做错照常进错题库。");
     return;
   }
   var msg;
@@ -785,17 +797,18 @@ async function cleanupMistakesKeepDec22() {
     msg = "警告：" + keepLabel + " 一道错题都没有！\n\n"
       + "现在共 " + list.length + " 道，" + keepLabel + " 共 0 道。\n"
       + "如果继续，将删除全部 " + batch.remove.length + " 道（包括内置的和手动添加的），数据库里同步的也会一起删，删完错题库就空了。\n"
-      + "删了就找不回来。确定要全部删掉吗？不确定就点取消。";
+      + "删了就找不回来。这是这轮一次性整理，整理完按钮就消失，以后做错照常进错题库。确定要全部删掉吗？不确定就点取消。";
   } else {
     msg = "整理错题库，只留 " + keepLabel + " 做错的？\n\n"
       + "现在共 " + list.length + " 道。\n"
       + keepLabel + " 共 " + batch.keep.length + " 道，这批留下来。\n"
       + "将删除其余 " + batch.remove.length + " 道（包括内置的和手动添加的、其他日期做错的），数据库里同步的也会一起删。\n"
-      + "删了就找不回来。以后再做错的题照常自动进错题库。";
+      + "删了就找不回来。这是这轮一次性整理，整理完按钮就消失，以后做错照常进错题库。";
   }
   if (!confirm(msg)) return;
   /* 先把要删的 dbId 记进墓碑名单再删：就算后端没开、或删除途中同步，旧题也不会复活 */
   batch.remove.forEach(function (m) { if (m.dbId != null) addPendingDeleteDbId(m.dbId); });
+  markCleanupDone(); /* 确认整理完成：按钮从此消失（点取消不会走到这里） */
   saveMistakes(batch.keep);
   renderMistakes();
   var failed = 0;
@@ -815,15 +828,15 @@ function renderMistakes() {
   var list = loadMistakes();
   var todo = list.filter(function (m) { return m.status !== "已掌握"; }).length;
   document.getElementById("err-count").textContent = todo ? "(" + todo + ")" : "";
-  var html = reviewHtml(list);
-  html += '<div class="toolbar">'
+  var html = '<div class="toolbar">'
     + '<select onchange="mistakeFilter=this.value;renderMistakes()">'
     + '<option value="all"' + (mistakeFilter === "all" ? " selected" : "") + '>全部</option>'
     + '<option value="todo"' + (mistakeFilter === "todo" ? " selected" : "") + '>待复习</option>'
     + '<option value="done"' + (mistakeFilter === "done" ? " selected" : "") + '>已掌握</option>'
     + '</select>'
     + '<button class="btn" onclick="openMistakeModal(null)">手动添加错题</button>'
-    + '<button class="btn danger" style="min-height:44px" onclick="cleanupMistakesKeepDec22()">整理错题库：只留12月22日做错的</button></div>';
+    + (cleanupDone() ? "" : '<button class="btn danger" style="min-height:44px" onclick="cleanupMistakesKeepDec22()">整理错题库：只留12月22日做错的</button>')
+    + '</div>';
   var pendingDeleteCount = loadPendingDeleteDbIds().length;
   if (pendingDeleteCount > 0) {
     html += '<div class="card"><p class="muted">有 ' + pendingDeleteCount + ' 道已删除的旧错题还没从数据库清掉（后端没开）。下次开后端同步时会自动清掉，不会再回来。</p></div>';
@@ -850,37 +863,6 @@ function renderMistakes() {
 }
 function toggleMistake(id) {
   var el = document.getElementById("mistake-" + id);
-  if (el) el.style.display = el.style.display === "none" ? "" : "none";
-}
-function reviewHtml(list) {
-  var review = list.filter(function (m) { return m.status !== "已掌握"; }).slice().sort(function (a, b) {
-    var da = String(a.date || ""), db = String(b.date || "");
-    return da < db ? -1 : da > db ? 1 : 0;
-  });
-  var html = '<div class="card"><h2>今日待复习</h2>';
-  if (!review.length) {
-    html += '<p class="muted">今天没有待复习的错题，全部都掌握了，继续保持！</p>';
-  } else {
-    html += '<p class="muted">还剩 ' + review.length + ' 道没复习，按日期排，最早的在上面。点一道展开看三项分析和两段代码，复习完点“标为已掌握”，它就从这里消失。</p>';
-    review.forEach(function (m) {
-      html += '<div class="card" style="background:#fafbff"><div class="topic-head" onclick="toggleReview(\'' + m.id + '\')"><b>' + esc(m.title) + '</b><span class="muted">' + esc(m.topic || "") + ' · ' + esc(m.date || "") + '</span></div>';
-      html += '<div id="review-' + m.id + '" style="display:none">';
-      html += "<p><b>错误本身：</b>" + esc(m.error) + "</p>";
-      html += "<p><b>背后没理解：</b>" + esc(m.understanding) + "</p>";
-      html += "<p><b>详细解析：</b>" + esc(m.detail) + "</p>";
-      html += '<h3>自己初次写的代码</h3><pre>' + esc(m.myCode) + "</pre>";
-      html += '<h3>完全正确的代码</h3><pre>' + esc(m.correctCode) + "</pre>";
-      html += '<button class="btn ghost small" onclick="markMastered(\'' + m.id + '\')">标为已掌握</button>';
-      html += '<button class="btn ghost small" onclick="editMistake(\'' + m.id + '\')">编辑</button>';
-      html += '<button class="btn danger small" onclick="deleteMistake(\'' + m.id + '\')">删除</button>';
-      html += "</div></div>";
-    });
-  }
-  html += "</div>";
-  return html;
-}
-function toggleReview(id) {
-  var el = document.getElementById("review-" + id);
   if (el) el.style.display = el.style.display === "none" ? "" : "none";
 }
 function markMastered(id) {
@@ -992,7 +974,7 @@ var PROMPT_TEXT = [
 "",
 "页面上还要有这 4 个功能：",
 "1. 做题进度统计：模块地图顶部有一条总进度条（做对题数/110），每个模块卡片上显示该模块做对了几道、共几道，数字跟着“我做对了”实时变。",
-"2. 错题复习提醒：错题库顶部有“今日待复习”区，列出还没掌握的错题（按日期排），显示还剩几道；点一道展开看三项分析和两段代码，点“标为已掌握”就从待复习里消失。",
+"2. 错题状态：错题库里每道题标“待复习”或“已掌握”，顶部可按全部/待复习/已掌握筛选；点一道展开看三项分析和两段代码，复习完点“标为已掌握”，状态就变成已掌握。",
 "3. 速查表页签：printf/scanf 格式、循环模板、if/else 模板、常用函数、运算符优先级、常见报错速查，内容要准、要简短，一页能查完。",
 "4. 每日一题：模块地图顶部一张“今日一题”卡片，每天按日期固定推荐一道题（从基础和进阶题里按日期轮换，同一天所有人看到同一道，第二天换一道），卡片显示题面和难度，点“去做这道题”跳到题库里那道题的位置。"
 ].join("\n");
@@ -2503,20 +2485,6 @@ function goToMistakeByQ(qId) {
 function dashboardHtml(prog) {
   var agg = aggregateDashboard(loadQuizRecords(), loadFullRecords(), prog);
   var html = "";
-  /* (a) 今日待复习 */
-  var todo = loadMistakes().filter(function (m) { return m.status !== "已掌握"; });
-  html += '<div class="card"><h2>今日待复习</h2>';
-  if (!todo.length) {
-    html += '<p class="muted">今天复习完了，错题都掌握了，继续保持！</p>';
-  } else {
-    html += '<p class="muted">还剩 ' + todo.length + ' 道没掌握，复习完点“标为已掌握”。</p>';
-    todo.forEach(function (m) {
-      html += '<div class="card" style="background:#fafbff"><b>' + esc(m.title) + '</b> <span class="muted">' + esc(m.topic || "") + " · " + esc(m.date || "") + '</span><br>'
-        + '<button class="btn small" onclick="goToMistake(\'' + m.id + '\')">去重做</button>'
-        + '<button class="btn ghost small" onclick="markMastered(\'' + m.id + '\');renderMap()">标为已掌握</button></div>';
-    });
-  }
-  html += "</div>";
   /* (b) 全模块测试成绩 */
   var full = loadFullRecords();
   html += '<div class="card"><h2>全模块测试成绩</h2>';
