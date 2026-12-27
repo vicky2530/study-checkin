@@ -193,6 +193,7 @@
 var DATA = window.C_LESSONS;
 var PROGRESS_KEY = "c-progress";
 var MISTAKES_KEY = "c-mistakes";
+var PENDING_DELETE_KEY = "c-mistakes-pending-delete-dbids"; /* 墓碑名单：已在本地删掉、但后端没开还没从数据库删掉的 dbId，防同步时旧题复活 */
 /* 答题草稿：边写边存，退出/刷新/关浏览器再回来恢复（2026-12-22 她报答案丢失后补） */
 var CODE_DRAFT_KEY = "c-code-drafts";     /* 练习编程题：{题id: {code, judgeHtml, judgeStatus, addedId, answerOpen}} */
 var THEORY_DRAFT_KEY = "c-theory-drafts"; /* 理论题会话：{知识点id: {index, chosen[], answeredCurrent, autoAdded}} */
@@ -263,10 +264,28 @@ function mapDbMistake(row) {
 }
 /* 其他科目的固定 subject：高数/线代/英语三页发错题时 subject 就写这个；C 页同步时跳过这些行 */
 var OTHER_SUBJECTS = ["高数", "线代", "英语"];
-function mergeDbMistakes(list, rows) {
+function loadPendingDeleteDbIds() {
+  try { var v = JSON.parse(localStorage.getItem(PENDING_DELETE_KEY)); return Array.isArray(v) ? v : []; }
+  catch (e) { return []; }
+}
+function savePendingDeleteDbIds(ids) {
+  try { localStorage.setItem(PENDING_DELETE_KEY, JSON.stringify(ids)); } catch (e) {}
+}
+function addPendingDeleteDbId(dbId) {
+  if (dbId == null) return;
+  var ids = loadPendingDeleteDbIds();
+  if (ids.indexOf(dbId) === -1) { ids.push(dbId); savePendingDeleteDbIds(ids); }
+}
+function removePendingDeleteDbId(dbId) {
+  savePendingDeleteDbIds(loadPendingDeleteDbIds().filter(function (id) { return id !== dbId; }));
+}
+function mergeDbMistakes(list, rows, extraSkipIds) {
   var added = 0;
+  /* extraSkipIds：本轮同步开始时的墓碑快照；就算刚补删成功、拉取结果里还带着旧行，也跳过 */
+  var pendingDelete = loadPendingDeleteDbIds().concat(extraSkipIds || []);
   (rows || []).forEach(function (row) {
     if (OTHER_SUBJECTS.indexOf(row.subject) !== -1) return; /* 其他科目的错题：跳过 */
+    if (pendingDelete.indexOf(row.id) !== -1) return; /* 已本地删除、等后端开后补删的行：跳过，防旧题复活 */
     var dup = list.some(function (m) {
       return (m.dbId != null && m.dbId === row.id) ||
         (m.title === row.question && m.myCode === row.wrong_answer);
@@ -279,12 +298,15 @@ function buildMistakePostBody(m) {
   return { subject: m.topic, question: m.title, wrong_answer: m.myCode, correct_answer: m.correctCode, reason: m.error };
 }
 async function syncMistakesFromDB() {
+  /* 先补删墓碑名单里的行（之前后端没开时本地删了、数据库还没删的），再拉取合并 */
+  var pending = loadPendingDeleteDbIds();
+  for (var pi = 0; pi < pending.length; pi++) await deleteMistakeFromDB(pending[pi]);
   try {
     var res = await fetch(MISTAKES_API);
     var data = await res.json();
     if (!data || !data.mistakes) return;
     var list = loadMistakes();
-    if (mergeDbMistakes(list, data.mistakes) > 0) {
+    if (mergeDbMistakes(list, data.mistakes, pending) > 0) {
       saveMistakes(list);
       var view = document.getElementById("view-errors");
       if (view && view.style.display !== "none") renderMistakes();
@@ -319,10 +341,17 @@ async function updateMistakeInDB(m) {
   } catch (e) { /* 后端没开：本地已改，数据库里还是旧的；不弹窗 */ }
 }
 async function deleteMistakeFromDB(dbId) {
-  if (dbId == null) return;
+  if (dbId == null) return true;
   try {
-    await fetch(MISTAKES_API + "/" + dbId, { method: "DELETE" });
-  } catch (e) { /* 后端没开：本地已删，数据库里那行还在，下次同步会回来，属已知限制 */ }
+    var res = await fetch(MISTAKES_API + "/" + dbId, { method: "DELETE" });
+    if (res && res.ok === false) throw new Error("delete failed");
+    removePendingDeleteDbId(dbId); /* 数据库那行真删掉了：墓碑名单里也去掉 */
+    return true;
+  } catch (e) {
+    /* 后端没开 / 删除失败：记进墓碑名单，下次同步先补删、合并时跳过，旧题不会复活 */
+    addPendingDeleteDbId(dbId);
+    return false;
+  }
 }
 function removeMistakeById(mid) {
   var list = loadMistakes();
@@ -719,6 +748,69 @@ function openMistakeForm(pid) {
 
 /* ---------- 错题库 ---------- */
 var mistakeFilter = "all";
+/* 整理错题库：只留 2026年12月22日 做错的那批（她 2026-12-27 定的日期，不是按最新日期推算）。
+   日期字段统一是 YYYY-MM-DD（到天）：内置种子写死 2026-11-23，手动添加和自动进库
+   （理论/练习判题/考试）都用 new Date().toISOString().slice(0,10)。
+   注意 toISOString 是 UTC 日期：北京时间凌晨 0-8 点做错的题，日期会记成前一天；
+   12月22日白天/晚上做错的都准确记成 2026-12-22。
+   只有从数据库合并进来、本地没有的题 date 为空，不算 12月22日，一并删。 */
+var CLEANUP_KEEP_DATE = "2026-12-22";
+function mistakeBatchByDate(list, keepDate) {
+  var keep = [], remove = [];
+  (list || []).forEach(function (m) {
+    if (String(m.date || "").slice(0, 10) === keepDate) keep.push(m);
+    else remove.push(m);
+  });
+  return { keepDate: keepDate, keep: keep, remove: remove };
+}
+function fmtMistakeDate(d) {
+  var parts = String(d || "").split("-");
+  if (parts.length !== 3) return String(d || "");
+  return parseInt(parts[0], 10) + "年" + parseInt(parts[1], 10) + "月" + parseInt(parts[2], 10) + "日";
+}
+async function cleanupMistakesKeepDec22() {
+  var list = loadMistakes();
+  var batch = mistakeBatchByDate(list, CLEANUP_KEEP_DATE);
+  var keepLabel = fmtMistakeDate(CLEANUP_KEEP_DATE);
+  if (list.length === 0) {
+    alert("不用整理：错题库已经是空的。");
+    return;
+  }
+  if (batch.remove.length === 0) {
+    alert("不用整理：现在共 " + list.length + " 道，全部都是 " + keepLabel + " 做错的，没有其他日期的题要删。");
+    return;
+  }
+  var msg;
+  if (batch.keep.length === 0) {
+    msg = "警告：" + keepLabel + " 一道错题都没有！\n\n"
+      + "现在共 " + list.length + " 道，" + keepLabel + " 共 0 道。\n"
+      + "如果继续，将删除全部 " + batch.remove.length + " 道（包括内置的和手动添加的），数据库里同步的也会一起删，删完错题库就空了。\n"
+      + "删了就找不回来。确定要全部删掉吗？不确定就点取消。";
+  } else {
+    msg = "整理错题库，只留 " + keepLabel + " 做错的？\n\n"
+      + "现在共 " + list.length + " 道。\n"
+      + keepLabel + " 共 " + batch.keep.length + " 道，这批留下来。\n"
+      + "将删除其余 " + batch.remove.length + " 道（包括内置的和手动添加的、其他日期做错的），数据库里同步的也会一起删。\n"
+      + "删了就找不回来。以后再做错的题照常自动进错题库。";
+  }
+  if (!confirm(msg)) return;
+  /* 先把要删的 dbId 记进墓碑名单再删：就算后端没开、或删除途中同步，旧题也不会复活 */
+  batch.remove.forEach(function (m) { if (m.dbId != null) addPendingDeleteDbId(m.dbId); });
+  saveMistakes(batch.keep);
+  renderMistakes();
+  var failed = 0;
+  for (var i = 0; i < batch.remove.length; i++) {
+    var m = batch.remove[i];
+    if (m.dbId != null && !(await deleteMistakeFromDB(m.dbId))) failed++;
+  }
+  renderMistakes();
+  if (failed > 0) {
+    alert("整理好了，错题库只剩 " + keepLabel + " 做错的 " + batch.keep.length + " 道。\n"
+      + "有 " + failed + " 道旧题后端没开、还没从数据库里删掉，已经记下来了：下次开后端同步时会自动清掉，不会再回来。");
+  } else {
+    alert("整理好了，错题库只剩 " + keepLabel + " 做错的 " + batch.keep.length + " 道。");
+  }
+}
 function renderMistakes() {
   var list = loadMistakes();
   var todo = list.filter(function (m) { return m.status !== "已掌握"; }).length;
@@ -730,7 +822,12 @@ function renderMistakes() {
     + '<option value="todo"' + (mistakeFilter === "todo" ? " selected" : "") + '>待复习</option>'
     + '<option value="done"' + (mistakeFilter === "done" ? " selected" : "") + '>已掌握</option>'
     + '</select>'
-    + '<button class="btn" onclick="openMistakeModal(null)">手动添加错题</button></div>';
+    + '<button class="btn" onclick="openMistakeModal(null)">手动添加错题</button>'
+    + '<button class="btn danger" style="min-height:44px" onclick="cleanupMistakesKeepDec22()">整理错题库：只留12月22日做错的</button></div>';
+  var pendingDeleteCount = loadPendingDeleteDbIds().length;
+  if (pendingDeleteCount > 0) {
+    html += '<div class="card"><p class="muted">有 ' + pendingDeleteCount + ' 道已删除的旧错题还没从数据库清掉（后端没开）。下次开后端同步时会自动清掉，不会再回来。</p></div>';
+  }
   var shown = 0;
   list.forEach(function (m) {
     if (mistakeFilter === "todo" && m.status === "已掌握") return;
