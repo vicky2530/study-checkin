@@ -748,82 +748,6 @@ function openMistakeForm(pid) {
 
 /* ---------- 错题库 ---------- */
 var mistakeFilter = "all";
-/* 整理错题库：只留 2026年12月22日 做错的那批（她 2026-12-27 定的日期，不是按最新日期推算）。
-   日期字段统一是 YYYY-MM-DD（到天）：内置种子写死 2026-11-23，手动添加和自动进库
-   （理论/练习判题/考试）都用 new Date().toISOString().slice(0,10)。
-   注意 toISOString 是 UTC 日期：北京时间凌晨 0-8 点做错的题，日期会记成前一天；
-   12月22日白天/晚上做错的都准确记成 2026-12-22。
-   只有从数据库合并进来、本地没有的题 date 为空，不算 12月22日，一并删。 */
-var CLEANUP_KEEP_DATE = "2026-12-22";
-/* 这轮一次性整理：她确认整理完就记下标记，整理按钮永久消失；
-   不是以后永远只留12月22日，以后做错照常自动进错题库。点取消不记标记，按钮保留。 */
-var CLEANUP_DONE_KEY = "c-mistakes-cleanup-dec22-done";
-function cleanupDone() {
-  try { return localStorage.getItem(CLEANUP_DONE_KEY) === "1"; } catch (e) { return false; }
-}
-function markCleanupDone() {
-  try { localStorage.setItem(CLEANUP_DONE_KEY, "1"); } catch (e) {}
-}
-function mistakeBatchByDate(list, keepDate) {
-  var keep = [], remove = [];
-  (list || []).forEach(function (m) {
-    if (String(m.date || "").slice(0, 10) === keepDate) keep.push(m);
-    else remove.push(m);
-  });
-  return { keepDate: keepDate, keep: keep, remove: remove };
-}
-function fmtMistakeDate(d) {
-  var parts = String(d || "").split("-");
-  if (parts.length !== 3) return String(d || "");
-  return parseInt(parts[0], 10) + "年" + parseInt(parts[1], 10) + "月" + parseInt(parts[2], 10) + "日";
-}
-async function cleanupMistakesKeepDec22() {
-  if (cleanupDone()) return; /* 这轮已经整理过，按钮已消失，不再执行 */
-  var list = loadMistakes();
-  var batch = mistakeBatchByDate(list, CLEANUP_KEEP_DATE);
-  var keepLabel = fmtMistakeDate(CLEANUP_KEEP_DATE);
-  if (list.length === 0) {
-    markCleanupDone(); renderMistakes();
-    alert("不用整理：错题库已经是空的。整理按钮不再显示，以后做错照常进错题库。");
-    return;
-  }
-  if (batch.remove.length === 0) {
-    markCleanupDone(); renderMistakes();
-    alert("不用整理：现在共 " + list.length + " 道，全部都是 " + keepLabel + " 做错的，没有其他日期的题要删。整理按钮不再显示，以后做错照常进错题库。");
-    return;
-  }
-  var msg;
-  if (batch.keep.length === 0) {
-    msg = "警告：" + keepLabel + " 一道错题都没有！\n\n"
-      + "现在共 " + list.length + " 道，" + keepLabel + " 共 0 道。\n"
-      + "如果继续，将删除全部 " + batch.remove.length + " 道（包括内置的和手动添加的），数据库里同步的也会一起删，删完错题库就空了。\n"
-      + "删了就找不回来。这是这轮一次性整理，整理完按钮就消失，以后做错照常进错题库。确定要全部删掉吗？不确定就点取消。";
-  } else {
-    msg = "整理错题库，只留 " + keepLabel + " 做错的？\n\n"
-      + "现在共 " + list.length + " 道。\n"
-      + keepLabel + " 共 " + batch.keep.length + " 道，这批留下来。\n"
-      + "将删除其余 " + batch.remove.length + " 道（包括内置的和手动添加的、其他日期做错的），数据库里同步的也会一起删。\n"
-      + "删了就找不回来。这是这轮一次性整理，整理完按钮就消失，以后做错照常进错题库。";
-  }
-  if (!confirm(msg)) return;
-  /* 先把要删的 dbId 记进墓碑名单再删：就算后端没开、或删除途中同步，旧题也不会复活 */
-  batch.remove.forEach(function (m) { if (m.dbId != null) addPendingDeleteDbId(m.dbId); });
-  markCleanupDone(); /* 确认整理完成：按钮从此消失（点取消不会走到这里） */
-  saveMistakes(batch.keep);
-  renderMistakes();
-  var failed = 0;
-  for (var i = 0; i < batch.remove.length; i++) {
-    var m = batch.remove[i];
-    if (m.dbId != null && !(await deleteMistakeFromDB(m.dbId))) failed++;
-  }
-  renderMistakes();
-  if (failed > 0) {
-    alert("整理好了，错题库只剩 " + keepLabel + " 做错的 " + batch.keep.length + " 道。\n"
-      + "有 " + failed + " 道旧题后端没开、还没从数据库里删掉，已经记下来了：下次开后端同步时会自动清掉，不会再回来。");
-  } else {
-    alert("整理好了，错题库只剩 " + keepLabel + " 做错的 " + batch.keep.length + " 道。");
-  }
-}
 function renderMistakes() {
   var list = loadMistakes();
   var todo = list.filter(function (m) { return m.status !== "已掌握"; }).length;
@@ -835,7 +759,6 @@ function renderMistakes() {
     + '<option value="done"' + (mistakeFilter === "done" ? " selected" : "") + '>已掌握</option>'
     + '</select>'
     + '<button class="btn" onclick="openMistakeModal(null)">手动添加错题</button>'
-    + (cleanupDone() ? "" : '<button class="btn danger" style="min-height:44px" onclick="cleanupMistakesKeepDec22()">整理错题库：只留12月22日做错的</button>')
     + '</div>';
   var pendingDeleteCount = loadPendingDeleteDbIds().length;
   if (pendingDeleteCount > 0) {
