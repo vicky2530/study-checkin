@@ -194,6 +194,8 @@ var DATA = window.C_LESSONS;
 var PROGRESS_KEY = "c-progress";
 var MISTAKES_KEY = "c-mistakes";
 var PENDING_DELETE_KEY = "c-mistakes-pending-delete-dbids"; /* 墓碑名单：已在本地删掉、但后端没开还没从数据库删掉的 dbId，防同步时旧题复活 */
+var MISTAKES_CLEAR_KEY = "c-mistakes-cleared-20261227"; /* 2026-12-27 她说错题全删：一次性迁移标记，执行过就不再清 */
+var mistakesClearedNotice = false; /* 本次打开刚执行完全清时，错题库顶部显示一次提示，看过就不再显示 */
 /* 答题草稿：边写边存，退出/刷新/关浏览器再回来恢复（2026-12-22 她报答案丢失后补） */
 var CODE_DRAFT_KEY = "c-code-drafts";     /* 练习编程题：{题id: {code, judgeHtml, judgeStatus, addedId, answerOpen}} */
 var THEORY_DRAFT_KEY = "c-theory-drafts"; /* 理论题会话：{知识点id: {index, chosen[], answeredCurrent, autoAdded}} */
@@ -344,7 +346,8 @@ async function deleteMistakeFromDB(dbId) {
   if (dbId == null) return true;
   try {
     var res = await fetch(MISTAKES_API + "/" + dbId, { method: "DELETE" });
-    if (res && res.ok === false) throw new Error("delete failed");
+    /* 404 = 数据库里那行已经没了（比如刚被全清删过），算删成功，别把墓碑加回来 */
+    if (res && res.ok === false && res.status !== 404) throw new Error("delete failed");
     removePendingDeleteDbId(dbId); /* 数据库那行真删掉了：墓碑名单里也去掉 */
     return true;
   } catch (e) {
@@ -352,6 +355,26 @@ async function deleteMistakeFromDB(dbId) {
     addPendingDeleteDbId(dbId);
     return false;
   }
+}
+/* 2026-12-27 一次性全清：她说「算了，全删了吧」。页面加载时自动执行一次，不留按钮；
+   本地错题全部清空（含 12月22日那批、内置种子、手动添加），带 dbId 的先进墓碑名单再逐条
+   DELETE 同步数据库，后端没开时靠墓碑下次同步补删、合并跳过，旧题绝不复活。
+   执行后记标记，以后加载不再清；新做错照常自动进库。 */
+async function clearAllMistakesOnce() {
+  try { if (localStorage.getItem(MISTAKES_CLEAR_KEY)) return false; } catch (e) { return false; }
+  var list = [];
+  try { list = JSON.parse(localStorage.getItem(MISTAKES_KEY)) || []; } catch (e) { list = []; }
+  if (!Array.isArray(list)) list = [];
+  var dbIds = [];
+  list.forEach(function (m) {
+    if (m && m.dbId != null && dbIds.indexOf(m.dbId) === -1) dbIds.push(m.dbId);
+  });
+  dbIds.forEach(addPendingDeleteDbId); /* 先记墓碑：就算删到一半关页面，下次同步也会补删 */
+  saveMistakes([]); /* 存空数组而不是删 key：loadMistakes 见到 "[]" 不会重新播种内置题 */
+  try { localStorage.setItem(MISTAKES_CLEAR_KEY, "1"); } catch (e) {}
+  if (list.length > 0) mistakesClearedNotice = true;
+  for (var i = 0; i < dbIds.length; i++) await deleteMistakeFromDB(dbIds[i]);
+  return true;
 }
 function removeMistakeById(mid) {
   var list = loadMistakes();
@@ -760,6 +783,10 @@ function renderMistakes() {
     + '</select>'
     + '<button class="btn" onclick="openMistakeModal(null)">手动添加错题</button>'
     + '</div>';
+  if (mistakesClearedNotice) {
+    html += '<div class="card"><p class="muted">错题库已全部清空，以后做错照常自动进库。</p></div>';
+    mistakesClearedNotice = false; /* 只显示这一次，下次打开不再显示 */
+  }
   var pendingDeleteCount = loadPendingDeleteDbIds().length;
   if (pendingDeleteCount > 0) {
     html += '<div class="card"><p class="muted">有 ' + pendingDeleteCount + ' 道已删除的旧错题还没从数据库清掉（后端没开）。下次开后端同步时会自动清掉，不会再回来。</p></div>';
@@ -781,7 +808,7 @@ function renderMistakes() {
     html += '<button class="btn danger small" onclick="deleteMistake(\'' + m.id + '\')">删除</button>';
     html += "</div></div>";
   });
-  if (!shown) html += '<div class="card"><p class="muted">这里没有错题。做错题时点“我做错了，记入错题库”，或者点“手动添加错题”。</p></div>';
+  if (!shown) html += '<div class="card"><p class="muted">错题库是空的。以后做错会自动记进来，也可以点“手动添加错题”。</p></div>';
   document.getElementById("view-errors").innerHTML = html;
 }
 function toggleMistake(id) {
@@ -2776,7 +2803,12 @@ if (typeof document !== "undefined" && document.addEventListener) {
     renderMap();
   }
 })();
-syncMistakesFromDB(); /* 开着后端时把数据库里的错题合并进来；没开也无影响 */
+/* 先跑一次性全清迁移（2026-12-27），再同步数据库：顺序反了同步会把待删旧题合并回来 */
+clearAllMistakesOnce().then(function () {
+  var view = document.getElementById("view-errors");
+  if (view && view.style.display !== "none") renderMistakes();
+  syncMistakesFromDB(); /* 开着后端时把数据库里的错题合并进来；没开也无影响 */
+});
 </script>
 </body>
 </html>
